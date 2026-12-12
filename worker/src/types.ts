@@ -45,6 +45,7 @@ export interface Job {
   cancel_requested: number;
   sent_chunks: number;
   sending: number;
+  reasoning?: number;
 }
 export interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: string }
 export interface AIResult { text: string; inputTokens: number | null; outputTokens: number | null }

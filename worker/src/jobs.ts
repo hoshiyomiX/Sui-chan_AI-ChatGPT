@@ -34,7 +34,7 @@ export async function consumeJob(env: Env, jobId: string, db = new Database(env.
           {role:'system',content: SYSTEM_PROMPT},
           ...await db.history(job.dialog_id),
           {role:'user',content:job.prompt},
-        ], undefined, job.model);
+        ], undefined, job.model, job.reasoning===1);
         if ((await db.getJob(jobId))?.cancel_requested) { await db.fail(jobId,token,'cancelled');return; }
         if (!await db.saveResult(jobId, token, answer)) return;
         result = answer.text;

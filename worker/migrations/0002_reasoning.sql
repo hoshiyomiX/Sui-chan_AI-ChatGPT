@@ -1,0 +1,1 @@
+ALTER TABLE jobs ADD COLUMN reasoning INTEGER NOT NULL DEFAULT 0 CHECK (reasoning IN (0,1));

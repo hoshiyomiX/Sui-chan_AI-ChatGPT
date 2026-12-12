@@ -29,6 +29,7 @@ function d1(sql:DatabaseSync):D1Database {
 test('webhook publication failure, duplicate retry, queue completion and permanent history',async()=>{
   const sql=new DatabaseSync(':memory:');
   sql.exec(readFileSync(new URL('../migrations/0001_initial.sql',import.meta.url),'utf8'));
+  sql.exec(readFileSync(new URL('../migrations/0002_reasoning.sql',import.meta.url),'utf8'));
   const published:string[]=[];let offline=true;let sends=0;let completions=0;
   const env={DB:d1(sql),JOBS:{send:async(body:{jobId:string})=>{if(offline)throw Error('queue offline');published.push(body.jobId)}},TELEGRAM_WEBHOOK_SECRET:'secret',TELEGRAM_BOT_TOKEN:'test-token',TELEGRAM_BOT_ID:'99',TELEGRAM_BOT_USERNAME:'bot',DEFAULT_MODEL:'deepseek-v4.1-flash-1017',OPENAI_BASE_URL:'https://provider.test/v1',OPENAI_API_KEY:'test-key'} as unknown as Env;
   const request=()=>new Request('https://bot/telegram/webhook',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'secret'},body:JSON.stringify({update_id:1,message:{message_id:1,from:{id:2},chat:{id:2,type:'private'},text:'hi'}})});
@@ -54,6 +55,7 @@ test('webhook publication failure, duplicate retry, queue completion and permane
 test('third successful generation survives Telegram throttling and resumes the saved answer',async()=>{
   const sql=new DatabaseSync(':memory:');
   sql.exec(readFileSync(new URL('../migrations/0001_initial.sql',import.meta.url),'utf8'));
+  sql.exec(readFileSync(new URL('../migrations/0002_reasoning.sql',import.meta.url),'utf8'));
   try {
     const db=new Database(d1(sql));const user=await db.ensureUser(2,'model');
     const admitted=await db.admit(1,2,2,'hello','model','assistant',user.dialog_id);

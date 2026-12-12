@@ -41,6 +41,7 @@ function setup(t: { after(fn: () => void): void }) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   sqlite.exec(readFileSync(new URL('../migrations/0001_initial.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0002_reasoning.sql', import.meta.url), 'utf8'));
   const adapter = {
     prepare: (sql: string) => new SQLiteStatement(sqlite, sql),
     async batch(statements: SQLiteStatement[]) {
@@ -65,6 +66,25 @@ function setup(t: { after(fn: () => void): void }) {
   };
   return { db, sqlite, expire, admit };
 }
+test('reasoning is atomically admitted and duplicates cannot change it',async t=>{
+  const {db}=setup(t);const user=await db.ensureUser(1,'model');
+  const admitted=await db.admit(900,1,1,'problem','model','comet_v1',user.dialog_id,undefined,true);
+  await db.admit(900,1,1,'changed','model','comet_v1',user.dialog_id,undefined,false);
+  assert.equal((await db.getJob(admitted.jobId!))?.reasoning,1);
+  assert.deepEqual(await db.lastRequest(user.dialog_id),{prompt:'problem',reasoning:1});
+  const job=await db.claim(admitted.jobId!);assert.equal(job?.reasoning,1);
+  await db.fail(job!.id,job!.lease_token!,'pending',0);
+  assert.equal((await db.claim(job!.id))?.reasoning,1);
+});
+test('reasoning migration preserves existing jobs and defaults them to disabled',()=>{
+  const sql=new DatabaseSync(':memory:');
+  try {
+    sql.exec(readFileSync(new URL('../migrations/0001_initial.sql',import.meta.url),'utf8'));
+    sql.exec("INSERT INTO users(id,dialog_id,model,last_activity) VALUES(1,'d','m',1); INSERT INTO dialogs(id,user_id,created_at) VALUES('d',1,1); INSERT INTO updates(update_id,created_at) VALUES(1,1); INSERT INTO jobs(id,update_id,user_id,chat_id,dialog_id,model,mode,prompt,status,created_at,result) VALUES('j',1,1,1,'d','m','assistant','original','completed',1,'saved');");
+    sql.exec(readFileSync(new URL('../migrations/0002_reasoning.sql',import.meta.url),'utf8'));
+    assert.deepEqual({...sql.prepare('SELECT prompt,result,reasoning FROM jobs WHERE id=\'j\'').get()},{prompt:'original',result:'saved',reasoning:0});
+  } finally {sql.close();}
+});
 
 test('admission deduplicates updates and rejects busy prompts without orphan jobs', async t => {
   const { db, sqlite, admit } = setup(t);

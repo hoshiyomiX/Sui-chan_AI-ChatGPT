@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "persona:eval": "node --experimental-strip-types scripts/evaluate-persona.ts",
+    "commands:inspect": "node --experimental-strip-types scripts/sync-commands.ts",
+    "commands:sync": "node --experimental-strip-types scripts/sync-commands.ts --apply",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "dev": "wrangler dev",

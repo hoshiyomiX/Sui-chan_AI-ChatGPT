@@ -11,7 +11,7 @@ function fixture() {
   const user = { id: 1, dialog_id: 'dialog-1', model: env.DEFAULT_MODEL, mode: 'assistant', last_activity: Date.now() };
   const seen = new Set<number>();
   const admitted = new Map<number, string>();
-  const jobs: { prompt: string; model: string; mode: string; dialogId: string }[] = [];
+  const jobs: { prompt: string; model: string; mode: string; dialogId: string; reasoning?:boolean }[] = [];
   let dialogs = 0, busy = false, cancels = 0;
   const db = {
     async ensureUser() { return { ...user }; }, async getUser() { return { ...user }; },
@@ -20,19 +20,20 @@ function fixture() {
     async setModel(_id: number, model: string) { user.model = model; },
     async hasUpdate(id: number) { return seen.has(id); },
     async recordUpdate(id: number) { if (seen.has(id)) return false; seen.add(id); return true; },
-    async admit(id: number, _user: number, _chat: number, prompt: string, model: string, mode: string, dialogId: string, idleBefore?:number) {
+    async admit(id: number, _user: number, _chat: number, prompt: string, model: string, mode: string, dialogId: string, idleBefore?:number, reasoning=false) {
       if (seen.has(id)) return { kind: 'duplicate', jobId: admitted.get(id) };
       seen.add(id);
       if (busy) return { kind: 'busy' };
       if (idleBefore !== undefined && user.last_activity < idleBefore) {
         user.dialog_id=`new-${++dialogs}`;dialogId=user.dialog_id;
       }
-      jobs.push({ prompt, model, mode, dialogId }); admitted.set(id, `job-${jobs.length}`); busy = true;
+      jobs.push({ prompt, model, mode, dialogId, ...(reasoning?{reasoning}: {}) }); admitted.set(id, `job-${jobs.length}`); busy = true;
       return { kind: 'accepted', jobId: `job-${jobs.length}` };
     },
     async cancel() { cancels++; const wasBusy = busy; busy = false; return wasBusy; },
     async history() { return [{ role: 'user', content: 'earlier' }]; },
     async lastPrompt() { return 'earlier'; },
+    async lastRequest() { const prompt=await this.lastPrompt();return prompt?{prompt,reasoning:0}:null; },
     async usage() { return { inputTokens: 12, outputTokens: 3, requests: 2, unknownUsage: 1 }; },
   };
   const sent: { chatId: number; text: string; markup?: unknown }[] = [], answers: string[] = [];
@@ -142,7 +143,7 @@ test('help explains edit and media limitations, group help explains addressing, 
   await f.run({ update_id: 2, message: message('/help_group_chat') });
   assert.match(f.sent.at(-1)!.text, /@suibot/);
   await f.run({ update_id: 3, message: message('/settings') });
-  assert.match(JSON.stringify(f.sent.at(-1)!.markup), /set_settings\|verified-model/);
+  assert.equal(f.sent.at(-1)!.markup, undefined);
   assert.equal(f.jobs.length, 0);
 });
 
@@ -175,4 +176,43 @@ test('idle rotation is delegated to atomic admission and never precedes a busy r
   f.db.admit=async(...args)=>{cutoff=(args as unknown as unknown[])[7] as number;return {kind:'busy'} as never};
   await f.run({update_id:50,message:message('fresh')});
   assert.equal(f.dialogs,0);assert.ok(cutoff! > f.user.last_activity);
+});
+test('reasoning command extracts its prompt and empty usage does not create a job',async()=>{
+  const f=fixture();
+  await f.run({update_id:90,message:message('/reasoning')});
+  assert.equal(f.jobs.length,0);assert.match(f.sent.at(-1)!.text,/\/reasoning <pesan>/);
+  assert.equal(await f.run({update_id:91,message:message('/reasoning@SuiBot analisis ini',-10)},{...env,OPENAI_BASE_URL:'https://api.runcomputer.id/v1',DEFAULT_MODEL:'deepseek-v4.1-flash-1017'}),'job-1');
+  assert.equal(f.jobs[0].prompt,'analisis ini');
+});
+test('canonical persona and usage commands work',async()=>{
+  const f=fixture();
+  await f.run({update_id:92,message:message('/persona')});
+  assert.match(f.sent.at(-1)!.text,/Comet-chan/);
+  await f.run({update_id:93,message:message('/usage')});
+  assert.match(f.sent.at(-1)!.text,/Input: 12/);
+});
+test('retry inherits reasoning and ordinary messages do not',async()=>{
+  const f=fixture(),config={...env,OPENAI_BASE_URL:'https://api.runcomputer.id/v1',DEFAULT_MODEL:'deepseek-v4.1-flash-1017'};
+  await f.run({update_id:101,message:message('/reasoning problem')},config);
+  assert.equal(f.jobs[0].reasoning,true);
+  await f.run({update_id:102,message:message('/cancel')},config);
+  f.db.lastRequest=async()=>({prompt:'problem',reasoning:1});
+  await f.run({update_id:103,message:message('/retry')},config);
+  assert.equal(f.jobs[1].reasoning,true);assert.equal(f.jobs[1].prompt,'problem');
+  await f.run({update_id:104,message:message('/cancel')},config);
+  await f.run({update_id:105,message:message('hello')},config);
+  assert.equal(f.jobs[2].reasoning,undefined);
+  await f.run({update_id:101,message:message('/reasoning problem')},config);
+  assert.equal(f.jobs.length,3);
+});
+test('unsupported reasoning has a clear reply without creating a job',async()=>{
+  const f=fixture();await f.run({update_id:106,message:message('/reasoning problem')});
+  assert.equal(f.jobs.length,0);assert.match(f.sent[0].text,/belum tersedia/);
+});
+test('group reasoning strips addressing mentions before empty validation',async()=>{
+  const f=fixture(),config={...env,OPENAI_BASE_URL:'https://api.runcomputer.id/v1',DEFAULT_MODEL:'deepseek-v4.1-flash-1017'};
+  await f.run({update_id:107,message:message('/reasoning @SuiBot',-10)},config);
+  assert.equal(f.jobs.length,0);assert.match(f.sent[0].text,/\/reasoning <pesan>/);
+  await f.run({update_id:108,message:message('/reasoning @SuiBot analisis ini',-10)},config);
+  assert.equal(f.jobs[0].prompt,'analisis ini');
 });

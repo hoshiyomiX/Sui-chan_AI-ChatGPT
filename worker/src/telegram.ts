@@ -34,6 +34,20 @@ export class Telegram {
     await this.request('answerCallbackQuery', { callback_query_id: id, ...(text === undefined ? {} : { text }) }, false);
   }
 
+  async getMyCommands(scope:unknown={type:'default'},languageCode=''):Promise<{command:string;description:string}[]> {
+    const result=await this.request('getMyCommands',{scope,language_code:languageCode},false);
+    if(!Array.isArray(result)||!result.every(c=>typeof c?.command==='string'&&typeof c?.description==='string')) throw new TelegramError('Invalid command registry');
+    return result;
+  }
+
+  async setMyCommands(commands:readonly {command:string;description:string}[],scope:unknown={type:'default'},languageCode=''):Promise<void> {
+    if(await this.request('setMyCommands',{commands,scope,language_code:languageCode},false)!==true) throw new TelegramError('Command registration failed');
+  }
+
+  async deleteMyCommands(scope:unknown={type:'default'},languageCode=''):Promise<void> {
+    if(await this.request('deleteMyCommands',{scope,language_code:languageCode},false)!==true) throw new TelegramError('Command deletion failed');
+  }
+
   private async request(method: string, body: unknown, sending: boolean): Promise<unknown> {
     const controller = new AbortController();
     let rejectDeadline: (reason: TelegramError) => void = () => {};

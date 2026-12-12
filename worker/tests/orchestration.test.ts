@@ -58,6 +58,13 @@ test('persisted AI result resumes without regenerating',async()=>{
   await consumeJob({} as Env,'j',f.db,f.tg,f.generate);
   assert.deepEqual(f.counts(),{generations:0,sends:1});assert.deepEqual(f.states,['completed']);
 });
+test('consumer passes frozen reasoning flag to generation',async()=>{
+  const f=fixture({reasoning:1});
+  await consumeJob({} as Env,'j',f.db,f.tg,async(_env,_messages,_signal,_model,reasoning)=>{
+    assert.equal(reasoning,true);return {text:'final',inputTokens:1,outputTokens:1};
+  });
+  assert.deepEqual(f.states,['completed']);
+});
 test('cancelled job never calls provider',async()=>{
   const f=fixture({cancel_requested:1});await consumeJob({} as Env,'j',f.db,f.tg,f.generate);
   assert.deepEqual(f.counts(),{generations:0,sends:0});assert.deepEqual(f.states,['cancelled']);
