@@ -54,9 +54,16 @@ jobs:
       - name: Install Worker secrets
         env:
           WORKER_SECRETS: ${{ secrets.WORKER_SECRETS }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           test -n "$WORKER_SECRETS"
-          printf '%s' "$WORKER_SECRETS" | npx wrangler secret bulk
+          node --input-type=module <<'JS'
+          import {spawnSync} from 'node:child_process';
+          const secrets=JSON.parse(process.env.WORKER_SECRETS);
+          if(process.env.OPENAI_API_KEY) secrets.OPENAI_API_KEY=process.env.OPENAI_API_KEY;
+          const result=spawnSync('npx',['wrangler','secret','bulk'],{input:JSON.stringify(secrets),stdio:['pipe','inherit','inherit']});
+          process.exit(result.status??1);
+          JS
       - name: Synchronize Telegram commands
         env:
           WORKER_SECRETS: ${{ secrets.WORKER_SECRETS }}

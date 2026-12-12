@@ -6,8 +6,8 @@
   "compatibility_flags": ["fetch_redirect_error"],
   "workers_dev": true,
   "vars": {
-    "OPENAI_BASE_URL": "https://api.runcomputer.id/v1",
-    "DEFAULT_MODEL": "deepseek-v4.1-flash-1017",
+    "OPENAI_BASE_URL": "https://api.fortytwo.network/v1",
+    "DEFAULT_MODEL": "deepseek/deepseek-v4.1-flash-1017:free",
     "TELEGRAM_BOT_USERNAME": "suichan_ai_bot",
     "TELEGRAM_BOT_ID": "6559421973",
     "ALLOWED_TELEGRAM_USERS": "[]",
