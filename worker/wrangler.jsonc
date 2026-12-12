@@ -3,6 +3,7 @@
   "name": "sui-chan-bot",
   "main": "src/index.ts",
   "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["fetch_redirect_error"],
   "workers_dev": true,
   "vars": {
     "OPENAI_BASE_URL": "https://api.runcomputer.id/v1",
