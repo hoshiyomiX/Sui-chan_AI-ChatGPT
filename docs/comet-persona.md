@@ -36,4 +36,10 @@ Automated tests verify actual provider message assembly, legacy artist users, ol
 No live provider evaluation, deployment, webhook change or Telegram profile rename is performed by this implementation. Deploy through the existing manually triggered CI workflow after integration.
 # Conversational refinement
 
+The warmer revision uses Indonesian aku–kamu as the default voice, including serious explanations. It favors a direct answer and one concrete example, with more detail when requested or needed for correctness. Closeness comes from available conversational context; it must not invent shared memories or persistent recall. Affectionate forms of address follow user comfort, and formal/no-teasing requests remain authoritative. Romaji can fit serious contexts without becoming obligatory decoration.
+
+Cancellation copy now states that stopping is requested cooperatively, rather than promising the process has immediately stopped. Welcome, persona information, new-chat, busy and provider-error replies use the same familiar voice. Settings/usage labels remain precise.
+
+For baseline comparison, privately supply OPENAI_API_KEY and run `npm run persona:eval -- --compare` in `worker`. This compares twelve shared cases against commit14cf874, including multi-turn boundaries, quiet/angry users and one explicit reasoning case. Initial execution was blocked by provider rate limiting (confirmed HTTP429); no live quality improvement is claimed from that run.
+
 The prompt now includes varied invented dialogue examples and explicit guidance against service-script openings, repeated introductions, automatic closing questions, and unnecessary headings. Romaji remains contextual; serious or technical requests can be plain. No automatic reasoning judge is used. `/reasoning <pesan>` is an explicit per-message request and does not alter the character or subsequent ordinary messages.

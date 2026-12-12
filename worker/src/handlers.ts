@@ -56,7 +56,7 @@ export function addressed(env: Env, message: TelegramMessage): boolean {
 const help = `${PERSONA_NAME} ☆\n${renderHelp()}`;
 
 async function showModes(tg: Telegram, chatId: number): Promise<void> {
-  await tg.send(chatId, `Aku ${PERSONA_NAME}, assistant AI buatan penggemar. Personaku tetap, tapi kamu bisa minta gaya jawaban lebih serius, ringkas, atau terperinci. Menu persona lama sudah dipensiunkan~`);
+  await tg.send(chatId, `Aku ${PERSONA_NAME}, AI buatan penggemar. Kamu bisa ngobrol santai atau bahas hal serius denganku. Kalau penjelasanku terlalu panjang atau ada panggilan yang kurang nyaman, bilang aja, ya. Personaku tetap Comet-chan~`);
 }
 
 async function showSettings(env: Env, tg: Telegram, chatId: number): Promise<void> {
@@ -105,7 +105,7 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
     await db.ensureUser(userId, env.DEFAULT_MODEL);
     switch (name) {
       case 'cancel':
-        await tg.send(chatId, await db.cancel(userId) ? 'Permintaan dibatalkan, ya.' : 'Belum ada permintaan yang perlu dibatalkan.'); break;
+        await tg.send(chatId, await db.cancel(userId) ? 'Oke, aku sudah minta prosesnya berhenti. Kalau masih berjalan, prosesnya perlu waktu untuk membaca pembatalanmu.' : 'Sekarang nggak ada permintaan aktif yang perlu kita batalkan.'); break;
       case 'start':
         await db.newDialog(userId);
         await tg.send(chatId, `${WELCOME}\n\n${help}`); break;
@@ -114,14 +114,14 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
         await tg.send(chatId, `Tambahkan bot ke grup. Sebut @${botUsername(env)} atau balas pesanku agar aku menjawab. Pastikan bot bisa membaca pesan tersebut.`); break;
       case 'new':
         await db.newDialog(userId);
-        await tg.send(chatId, `Percakapan baru dimulai~ ☆ Mau bahas apa?`); break;
+        await tg.send(chatId, `Kita mulai obrolan baru dari sini, ya~ ☆`); break;
       case 'persona': await showModes(tg, chatId); break;
       case 'settings': await showSettings(env, tg, chatId); break;
       case 'usage': {
         const usage = await db.usage(userId);
         await tg.send(chatId, `Pemakaian token:\nInput: ${usage.inputTokens}\nOutput: ${usage.outputTokens}\nPermintaan: ${usage.requests}\nPemakaian tidak diketahui: ${usage.unknownUsage}\nBiaya belum diketahui tanpa harga penyedia yang terverifikasi.`); break;
       }
-      default: await tg.send(chatId, 'Aku belum mengenali perintah itu. Cek /help, ya.');
+      default: await tg.send(chatId, 'Aku belum kenal perintah itu. Daftarnya ada di /help, ya.');
     }
     return null;
   }
@@ -154,6 +154,6 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
   const timeout = Number.isFinite(configuredTimeout) && configuredTimeout >= 0 ? configuredTimeout : 1800;
   // Copy the current context into admission; later settings never alter this job.
   const result = await db.admit(update.update_id, userId, chatId, prompt, env.DEFAULT_MODEL, PERSONA_ID, user.dialog_id, name === 'retry' ? undefined : Date.now()-timeout*1000, reasoning);
-  if (result.kind === 'busy') await tg.send(chatId, 'Tunggu sebentar, aku masih mengerjakan pesan sebelumnya. Kamu bisa pakai /cancel.');
+  if (result.kind === 'busy') await tg.send(chatId, 'Tunggu sebentar, ya. Aku masih mengerjakan pesanmu yang tadi. Kalau mau berhenti, pakai /cancel.');
   return result.kind === 'accepted' || result.kind === 'duplicate' ? result.jobId ?? null : null;
 }

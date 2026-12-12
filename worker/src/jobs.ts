@@ -40,7 +40,7 @@ export async function consumeJob(env: Env, jobId: string, db = new Database(env.
         result = answer.text;
       } catch (error) {
         if (!(error instanceof AIError) || (error.retryable && job.attempts<3)) throw error;
-        result='Permintaan AI gagal. Coba lagi dengan /retry; periksa ketersediaan model atau kuota bila masalah berlanjut.';
+        result='Aku gagal menyiapkan jawabannya. Kamu bisa coba lagi lewat /retry, ya. Kalau masih gagal, ketersediaan model atau kuota penyedia perlu dicek.';
         if (!await db.saveFailure(jobId,token,result)) return;
       }
     }
