@@ -51,3 +51,9 @@ jobs:
       - run: npm ci
       - run: npx wrangler d1 migrations apply DB --remote
       - run: npm run deploy
+      - name: Install Worker secrets
+        env:
+          WORKER_SECRETS: ${{ secrets.WORKER_SECRETS }}
+        run: |
+          test -n "$WORKER_SECRETS"
+          printf '%s' "$WORKER_SECRETS" | npx wrangler secret bulk

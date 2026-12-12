@@ -33,7 +33,7 @@ For local development copy `.dev.vars.example` to `.dev.vars`, fill local secret
 
 ## GitHub deployment
 
-Set repository/environment secret `CLOUDFLARE_API_TOKEN`, repository variable `CLOUDFLARE_ACCOUNT_ID`, and configure the `production` environment approval policy. Worker runtime secrets live in Cloudflare, not Actions logs. Commit the actual D1 UUID and bot identity before deployment. `Worker` workflow checks on pushes and PRs; dispatch it on `main` with `deploy=true` to apply migrations and deploy. It deliberately does not change the Telegram webhook automatically.
+Set repository/environment secrets `CLOUDFLARE_API_TOKEN` and `WORKER_SECRETS`, repository variable `CLOUDFLARE_ACCOUNT_ID`, and configure the `production` environment approval policy. `WORKER_SECRETS` is a JSON object containing `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, and `OPENAI_API_KEY`; the workflow pipes it directly into Wrangler without logging its values. Commit the actual D1 UUID and bot identity before deployment. `Worker` workflow checks on pushes and PRs; dispatch it on `main` with `deploy=true` to apply migrations, deploy, and install runtime secrets. It deliberately does not change the Telegram webhook automatically.
 
 ## Cutover
 
