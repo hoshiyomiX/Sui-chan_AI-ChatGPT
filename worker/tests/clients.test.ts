@@ -11,6 +11,15 @@ async function withFetch(fetcher: typeof fetch, run: () => Promise<void>) {
   globalThis.fetch = fetcher;
   try { await run(); } finally { globalThis.fetch = original; }
 }
+test('Telegram invokes fetch without binding it to the client instance', async () => {
+  const workerFetch: typeof fetch = async function (this: unknown) {
+    if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+    return json({ ok: true, result: { message_id: 123 } });
+  };
+  await withFetch(workerFetch, async () => {
+    assert.equal(await new Telegram(env).send(1, 'hello'), 123);
+  });
+});
 test('generate posts the non-streaming contract and validates usage', async () => {
   await withFetch(async (url, init) => {
     assert.equal(String(url), 'https://ai.example/v1/chat/completions');

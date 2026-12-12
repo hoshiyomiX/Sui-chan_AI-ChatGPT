@@ -44,7 +44,9 @@ export class Telegram {
     }, 20000);
     try {
       return await Promise.race([deadline, (async () => {
-        const response = await this.fetcher(`https://api.telegram.org/bot${this.token}/${method}`, {
+        // Workers' native fetch rejects a client instance as its receiver.
+        const fetcher = this.fetcher;
+        const response = await fetcher(`https://api.telegram.org/bot${this.token}/${method}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: controller.signal, redirect: 'error',
         });
         let data: TelegramResponse | null = null;
