@@ -1,0 +1,408 @@
+import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { URL } from 'node:url';
+import { Database } from '../src/database.ts';
+
+// D1's batch is transactional. Execute the actual SQL with SQLite, including
+// constraints, RETURNING, partial indexes and rollback, rather than mocking it.
+class SQLiteStatement {
+  readonly sqlite: DatabaseSync;
+  readonly sql: string;
+  readonly values: any[];
+  constructor(sqlite: DatabaseSync, sql: string, values: any[] = []) {
+    this.sqlite = sqlite;
+    this.sql = sql;
+    this.values = values;
+  }
+  bind(...values: any[]) { return new SQLiteStatement(this.sqlite, this.sql, values); }
+  execute() {
+    const statement = this.sqlite.prepare(this.sql);
+    let results: any[] = [];
+    let changes = 0;
+    if (statement.columns().length) {
+      results = statement.all(...this.values).map(row => ({ ...row }));
+      changes = Number((this.sqlite.prepare('SELECT changes() AS n').get() as any).n);
+    } else {
+      changes = Number(statement.run(...this.values).changes);
+    }
+    return { success: true, results, meta: { changes } };
+  }
+  async first(column?: string) {
+    const result = this.sqlite.prepare(this.sql).get(...this.values) as any;
+    return result ? (column ? result[column] : { ...result }) : null;
+  }
+  async all() { return this.execute(); }
+  async run() { return this.execute(); }
+}
+
+function setup(t: { after(fn: () => void): void }) {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  sqlite.exec(readFileSync(new URL('../migrations/0001_initial.sql', import.meta.url), 'utf8'));
+  const adapter = {
+    prepare: (sql: string) => new SQLiteStatement(sqlite, sql),
+    async batch(statements: SQLiteStatement[]) {
+      sqlite.exec('BEGIN');
+      try {
+        const results = statements.map(statement => statement.execute());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+  const db = new Database(adapter as unknown as D1Database);
+  const expire = (id: string) => sqlite.prepare('UPDATE jobs SET lease_until = ? WHERE id = ?').run(Date.now() - 1, id);
+  const admit = async (update = 1, userId = 10) => {
+    const user = await db.ensureUser(userId, 'model-a');
+    const result = await db.admit(update, userId, 20, `prompt-${update}`, user.model, user.mode, user.dialog_id);
+    assert.equal(result.kind, 'accepted');
+    return result.jobId!;
+  };
+  return { db, sqlite, expire, admit };
+}
+
+test('admission deduplicates updates and rejects busy prompts without orphan jobs', async t => {
+  const { db, sqlite, admit } = setup(t);
+  const id = await admit();
+  const user = (await db.getUser(10))!;
+  assert.deepEqual(await db.admit(1, 10, 20, 'again', 'm', 'x', user.dialog_id), { kind: 'duplicate', jobId: id });
+  assert.deepEqual(await db.admit(2, 10, 20, 'busy', 'm', 'x', user.dialog_id), { kind: 'busy' });
+  assert.equal(await db.hasUpdate(2), true);
+  assert.deepEqual(await db.pendingOutbox(), [id]);
+  assert.equal((sqlite.prepare('SELECT count(*) AS n FROM jobs').get() as any).n, 1);
+  assert.equal(await db.recordUpdate(2), false);
+  assert.equal(await db.recordUpdate(3), true);
+  assert.equal(await db.recordUpdate(3), false);
+  assert.deepEqual(await db.admit(3, 10, 20, 'command duplicate', 'm', 'x', user.dialog_id), { kind: 'duplicate' });
+  assert.equal(await db.hasUpdate(999), false);
+});
+
+test('admission rolls back update and job if outbox insertion fails', async t => {
+  const { db, sqlite } = setup(t);
+  const user = await db.ensureUser(10, 'm');
+  sqlite.exec("CREATE TRIGGER reject_outbox BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END");
+  await assert.rejects(db.admit(1, 10, 20, 'p', 'm', 'assistant', user.dialog_id));
+  assert.equal(await db.hasUpdate(1), false);
+  assert.equal((sqlite.prepare('SELECT count(*) AS n FROM jobs').get() as any).n, 0);
+});
+
+test('idle admission rotates atomically and stale duplicate snapshots cannot detach its dialog', async t => {
+  const { db, sqlite, admit } = setup(t);
+  const previous = (await db.claim(await admit()))!;
+  await db.saveResult(previous.id, previous.lease_token!, { text: 'previous', inputTokens: 1, outputTokens: 1 });
+  await db.complete(previous.id, previous.lease_token!);
+  const snapshot = (await db.getUser(10))!;
+  sqlite.prepare('UPDATE users SET last_activity = 10 WHERE id = 10').run();
+  const accepted = await db.admit(2, 10, 20, 'next', snapshot.model, snapshot.mode, snapshot.dialog_id, 20);
+  assert.equal(accepted.kind, 'accepted');
+  const current = (await db.getUser(10))!;
+  assert.notEqual(current.dialog_id, snapshot.dialog_id);
+  assert.equal((await db.getJob(accepted.jobId!))!.dialog_id, current.dialog_id);
+  assert.deepEqual(await db.history(current.dialog_id), []);
+  assert.equal((await db.history(snapshot.dialog_id)).length, 2);
+  // Make the new dialog eligible too, with no active job. Dedup ownership must
+  // prevent rotation even when all the idle-rotation predicates otherwise hold.
+  const job = (await db.claim(accepted.jobId!))!;
+  await db.saveResult(job.id, job.lease_token!, { text: 'next answer', inputTokens: 1, outputTokens: 1 });
+  await db.complete(job.id, job.lease_token!);
+  sqlite.prepare('UPDATE users SET last_activity = 10 WHERE id = 10').run();
+  assert.deepEqual(await db.admit(2, 10, 20, 'next', snapshot.model, snapshot.mode, snapshot.dialog_id, 20), { kind: 'duplicate', jobId: job.id });
+  assert.equal((await db.getUser(10))!.dialog_id, job.dialog_id);
+  assert.equal((sqlite.prepare('SELECT count(*) AS n FROM dialogs').get() as any).n, 2);
+});
+
+test('busy admission cannot rotate an idle dialog or orphan an active snapshot', async t => {
+  const { db, sqlite, admit } = setup(t);
+  const job = (await db.claim(await admit()))!;
+  await db.saveResult(job.id, job.lease_token!, { text: 'ready to send', inputTokens: 1, outputTokens: 1 });
+  sqlite.prepare('UPDATE users SET last_activity = 10 WHERE id = 10').run();
+  assert.deepEqual(await db.admit(2, 10, 20, 'busy', job.model, job.mode, job.dialog_id, 20), { kind: 'busy' });
+  assert.equal((await db.getUser(10))!.dialog_id, job.dialog_id);
+  assert.equal((sqlite.prepare('SELECT count(*) AS n FROM dialogs').get() as any).n, 1);
+});
+
+test('admission preserves dialogs without a cutoff, without history, or at the cutoff boundary', async t => {
+  const { db, sqlite, admit } = setup(t);
+  const cases = [
+    { userId: 100, history: true, cutoff: undefined },
+    { userId: 101, history: false, cutoff: 20 },
+    { userId: 102, history: true, cutoff: 10 },
+    { userId: 103, history: true, cutoff: 9 },
+  ];
+  for (const { userId, history, cutoff } of cases) {
+    const user = await db.ensureUser(userId, 'm');
+    if (history) {
+      const job = (await db.claim(await admit(userId, userId)))!;
+      await db.saveResult(job.id, job.lease_token!, { text: 'previous', inputTokens: 1, outputTokens: 1 });
+      await db.complete(job.id, job.lease_token!);
+    }
+    sqlite.prepare('UPDATE users SET last_activity = 10 WHERE id = ?').run(userId);
+    const accepted = await db.admit(userId + 100, userId, 20, 'next', user.model, user.mode, user.dialog_id, cutoff);
+    assert.equal(accepted.kind, 'accepted');
+    assert.equal((await db.getUser(userId))!.dialog_id, user.dialog_id);
+    assert.equal((await db.getJob(accepted.jobId!))!.dialog_id, user.dialog_id);
+  }
+});
+
+test('outbox failure rolls back idle rotation together with admission', async t => {
+  const { db, sqlite, admit } = setup(t);
+  const job = (await db.claim(await admit()))!;
+  await db.saveResult(job.id, job.lease_token!, { text: 'previous', inputTokens: 1, outputTokens: 1 });
+  await db.complete(job.id, job.lease_token!);
+  sqlite.prepare('UPDATE users SET last_activity = 10 WHERE id = 10').run();
+  sqlite.exec("CREATE TRIGGER reject_outbox BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END");
+  await assert.rejects(db.admit(2, 10, 20, 'next', job.model, job.mode, job.dialog_id, 20));
+  assert.equal(await db.hasUpdate(2), false);
+  assert.equal((await db.getUser(10))!.dialog_id, job.dialog_id);
+  assert.equal((await db.getUser(10))!.last_activity, 10);
+  assert.equal((sqlite.prepare('SELECT count(*) AS n FROM dialogs').get() as any).n, 1);
+  assert.equal((sqlite.prepare('SELECT count(*) AS n FROM jobs').get() as any).n, 1);
+});
+
+test('recovery repairs missing and previously published pending outbox entries', async t => {
+  const { db, sqlite, admit } = setup(t);
+  const id = await admit();
+  await db.published(id);
+  assert.deepEqual(await db.pendingOutbox(), []);
+  await db.recover();
+  assert.deepEqual(await db.pendingOutbox(), [id]);
+  sqlite.prepare('DELETE FROM outbox WHERE job_id = ?').run(id);
+  await db.recover();
+  assert.deepEqual(await db.pendingOutbox(), [id]);
+});
+
+test('concurrent claims have one winner and fence expired owners', async t => {
+  const { db, expire, admit } = setup(t);
+  const id = await admit();
+  const claimed = await Promise.all([db.claim(id), db.claim(id), db.claim(id)]);
+  assert.equal(claimed.filter(Boolean).length, 1);
+  const first = claimed.find(Boolean)!;
+  assert.equal(first.attempts, 1);
+  assert.ok(first.lease_until! >= Date.now() + 179_000);
+  expire(id);
+  assert.equal(await db.saveResult(id, first.lease_token!, { text: 'stale', inputTokens: 1, outputTokens: 2 }), false);
+  await db.recover();
+  const second = (await db.claim(id))!;
+  assert.notEqual(second.lease_token, first.lease_token);
+  await db.fail(id, first.lease_token!, 'failed');
+  await db.complete(id, first.lease_token!);
+  assert.equal((await db.getJob(id))!.lease_token, second.lease_token);
+});
+
+test('saved results and usage persist once and resume without regenerating', async t => {
+  const { db, expire, admit } = setup(t);
+  const id = await admit();
+  const job = (await db.claim(id))!;
+  const token = job.lease_token!;
+  assert.equal(await db.saveResult(id, token, { text: 'answer', inputTokens: 11, outputTokens: 7 }), true);
+  assert.equal(await db.saveResult(id, token, { text: 'overwrite', inputTokens: 99, outputTokens: 99 }), false);
+  assert.deepEqual(await db.history(job.dialog_id), [
+    { role: 'user', content: 'prompt-1' }, { role: 'assistant', content: 'answer' },
+  ]);
+  assert.deepEqual(await db.usage(10), { inputTokens: 11, outputTokens: 7, requests: 1, unknownUsage: 0 });
+  assert.equal(await db.lastPrompt(job.dialog_id), 'prompt-1');
+  assert.equal(await db.startSend(id, token), true);
+  assert.equal(await db.finishChunk(id, token, 1), true);
+  expire(id);
+  await db.recover();
+  const resumed = (await db.claim(id))!;
+  assert.equal(resumed.result, 'answer');
+  assert.equal(resumed.sent_chunks, 1);
+  assert.equal(await db.startSend(id, token), false);
+  assert.equal(await db.startSend(id, resumed.lease_token!), true);
+  assert.equal(await db.finishChunk(id, resumed.lease_token!, 2), true);
+  await db.complete(id, resumed.lease_token!);
+  assert.equal((await db.getJob(id))!.status, 'completed');
+  assert.equal(await db.claim(id), null);
+  assert.deepEqual(await db.pendingOutbox(), []);
+});
+
+test('a crashed send is uncertain and is never automatically replayed', async t => {
+  const { db, expire, admit } = setup(t);
+  const id = await admit();
+  const job = (await db.claim(id))!;
+  assert.equal(await db.startSend(id, job.lease_token!), false);
+  await db.saveResult(id, job.lease_token!, { text: 'answer', inputTokens: null, outputTokens: null });
+  assert.equal(await db.startSend(id, job.lease_token!), true);
+  assert.equal(await db.startSend(id, job.lease_token!), false);
+  expire(id);
+  assert.equal(await db.finishChunk(id, job.lease_token!, 1), false);
+  await db.recover();
+  assert.equal((await db.getJob(id))!.status, 'uncertain');
+  assert.equal((await db.getJob(id))!.sending, 1);
+  assert.equal(await db.claim(id), null);
+  assert.deepEqual(await db.pendingOutbox(), []);
+  assert.deepEqual(await db.usage(10), { inputTokens: 0, outputTokens: 0, requests: 1, unknownUsage: 1 });
+});
+
+test('cancel stops pending work and cooperatively fences processing', async t => {
+  const { db, expire, admit } = setup(t);
+  assert.equal(await db.cancel(10), false);
+  const pending = await admit();
+  assert.equal(await db.cancel(10), true);
+  assert.equal((await db.getJob(pending))!.status, 'cancelled');
+  assert.equal(await db.claim(pending), null);
+  const id = await admit(2);
+  const job = (await db.claim(id))!;
+  assert.equal(await db.cancel(10), true);
+  assert.equal((await db.getJob(id))!.cancel_requested, 1);
+  assert.equal(await db.saveResult(id, job.lease_token!, { text: 'no', inputTokens: 1, outputTokens: 1 }), false);
+  assert.equal(await db.startSend(id, job.lease_token!), false);
+  expire(id);
+  await db.recover();
+  assert.equal((await db.getJob(id))!.status, 'cancelled');
+});
+
+test('expired generations retry at most three times and stale pending work fails', async t => {
+  const { db, sqlite, expire, admit } = setup(t);
+  const id = await admit();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const job = (await db.claim(id))!;
+    assert.equal(job.attempts, attempt);
+    expire(id);
+    await db.recover();
+  }
+  assert.equal((await db.getJob(id))!.status, 'failed');
+  assert.equal(await db.claim(id), null);
+  const stale = await admit(2);
+  sqlite.prepare('UPDATE jobs SET created_at = ? WHERE id = ?').run(Date.now() - 900_001, stale);
+  await db.recover();
+  assert.equal((await db.getJob(stale))!.status, 'failed');
+  assert.deepEqual(await db.pendingOutbox(), []);
+});
+
+test('settings and new dialogs preserve admitted job snapshots and old history', async t => {
+  const { db, admit } = setup(t);
+  assert.equal(await db.getUser(10), null);
+  assert.deepEqual(await db.usage(10), { inputTokens: 0, outputTokens: 0, requests: 0, unknownUsage: 0 });
+  const id = await admit();
+  const old = (await db.getUser(10))!;
+  await db.setMode(10, 'coder');
+  await db.setModel(10, 'model-b');
+  const dialog = await db.newDialog(10);
+  assert.notEqual(dialog, old.dialog_id);
+  const current = await db.ensureUser(10, 'ignored-default');
+  assert.equal(current.model, 'model-b');
+  assert.equal(current.mode, 'coder');
+  assert.equal(current.dialog_id, dialog);
+  const job = (await db.claim(id))!;
+  assert.equal(job.model, 'model-a');
+  assert.equal(job.mode, old.mode);
+  assert.equal(job.dialog_id, old.dialog_id);
+  await db.saveResult(id, job.lease_token!, { text: 'old answer', inputTokens: 1, outputTokens: 2 });
+  assert.equal((await db.history(old.dialog_id)).length, 2);
+  assert.deepEqual(await db.history(dialog), []);
+  assert.equal(await db.lastPrompt(dialog), null);
+});
+
+test('history returns the latest twenty messages in conversational order', async t => {
+  const { db, admit } = setup(t);
+  for (let i = 1; i <= 12; i++) {
+    const job = (await db.claim(await admit(i)))!;
+    await db.saveResult(job.id, job.lease_token!, { text: `answer-${i}`, inputTokens: 1, outputTokens: 1 });
+    await db.complete(job.id, job.lease_token!);
+  }
+  const history = await db.history((await db.getUser(10))!.dialog_id);
+  assert.equal(history.length, 20);
+  assert.deepEqual(history[0], { role: 'user', content: 'prompt-3' });
+  assert.deepEqual(history.at(-1), { role: 'assistant', content: 'answer-12' });
+});
+
+test('explicit retries are fenced and bounded while terminal failures release the user', async t => {
+  const { db, admit } = setup(t);
+  const id = await admit();
+  for (let i = 1; i <= 3; i++) {
+    const job = (await db.claim(id))!;
+    await db.fail(id, job.lease_token!, 'pending', 0);
+    assert.equal((await db.getJob(id))!.status, i < 3 ? 'pending' : 'failed');
+  }
+  const cancelled = (await db.claim(await admit(2)))!;
+  await db.fail(cancelled.id, cancelled.lease_token!, 'cancelled');
+  assert.equal((await db.getJob(cancelled.id))!.status, 'cancelled');
+  const uncertain = (await db.claim(await admit(3)))!;
+  await db.fail(uncertain.id, uncertain.lease_token!, 'uncertain');
+  assert.equal((await db.getJob(uncertain.id))!.status, 'uncertain');
+});
+
+test('retry deadlines gate claims and publication even when Cron repairs the outbox', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { db, admit } = setup(t);
+  const id = await admit();
+  const job = (await db.claim(id))!;
+  await db.saveResult(id, job.lease_token!, { text: 'answer', inputTokens: 1, outputTokens: 1 });
+  await db.startSend(id, job.lease_token!);
+  // A classified HTTP 429 means the send was rejected, so retrying is safe.
+  await db.fail(id, job.lease_token!, 'pending', 120);
+  assert.equal((await db.getJob(id))!.sending, 0);
+  assert.equal((await db.getJob(id))!.status, 'pending');
+  for (const advance of [0, 60_000, 59_999]) {
+    now += advance;
+    await db.recover();
+    assert.equal(await db.claim(id), null);
+    assert.deepEqual(await db.pendingOutbox(), []);
+  }
+  now += 1;
+  await db.recover();
+  assert.deepEqual(await db.pendingOutbox(), [id]);
+  const resumed = (await db.claim(id))!;
+  assert.equal(resumed.result, 'answer');
+  await db.fail(id, resumed.lease_token!, 'pending');
+  now += 59_999;
+  await db.recover();
+  assert.equal(await db.claim(id), null);
+  assert.deepEqual(await db.pendingOutbox(), []);
+  now += 1;
+  assert.ok(await db.claim(id));
+});
+
+test('stale jobs cannot keep running by acquiring a fresh lease', async t => {
+  const { db, sqlite, admit } = setup(t);
+  const id = await admit();
+  const job = (await db.claim(id))!;
+  sqlite.prepare('UPDATE jobs SET created_at = ? WHERE id = ?').run(Date.now() - 900_001, id);
+  await db.recover();
+  assert.equal((await db.getJob(id))!.status, 'failed');
+  assert.equal(await db.saveResult(id, job.lease_token!, { text: 'late', inputTokens: 1, outputTokens: 1 }), false);
+});
+
+test('usage constraint failures roll back the saved result and both dialog turns', async t => {
+  const { db, admit } = setup(t);
+  const job = (await db.claim(await admit()))!;
+  await assert.rejects(db.saveResult(job.id, job.lease_token!, { text: 'answer', inputTokens: -1, outputTokens: 1 }));
+  assert.equal((await db.getJob(job.id))!.result, null);
+  assert.deepEqual(await db.history(job.dialog_id), []);
+  assert.deepEqual(await db.usage(10), { inputTokens: 0, outputTokens: 0, requests: 0, unknownUsage: 0 });
+});
+
+test('provider failures persist for durable delivery without fabricating history or usage', async t => {
+  const { db, expire, admit } = setup(t);
+  const job = (await db.claim(await admit()))!;
+  assert.equal(await db.saveFailure(job.id, 'wrong-token', 'wrong'), false);
+  assert.equal(await db.saveFailure(job.id, job.lease_token!, 'Provider temporarily unavailable.'), true);
+  assert.equal(await db.saveFailure(job.id, job.lease_token!, 'overwrite'), false);
+  assert.equal(await db.saveResult(job.id, job.lease_token!, { text: 'overwrite', inputTokens: 9, outputTokens: 9 }), false);
+  assert.deepEqual(await db.history(job.dialog_id), []);
+  assert.equal(await db.lastPrompt(job.dialog_id), 'prompt-1');
+  assert.deepEqual(await db.usage(10), { inputTokens: 0, outputTokens: 0, requests: 0, unknownUsage: 0 });
+  expire(job.id);
+  await db.recover();
+  const resumed = (await db.claim(job.id))!;
+  assert.equal(resumed.result, 'Provider temporarily unavailable.');
+  assert.equal(await db.startSend(job.id, resumed.lease_token!), true);
+  assert.equal(await db.finishChunk(job.id, resumed.lease_token!, 1), true);
+  await db.complete(job.id, resumed.lease_token!);
+  assert.equal((await db.getJob(job.id))!.status, 'completed');
+  const cancelled = (await db.claim(await admit(2)))!;
+  await db.cancel(10);
+  assert.equal(await db.saveFailure(cancelled.id, cancelled.lease_token!, 'cancelled'), false);
+  await db.fail(cancelled.id, cancelled.lease_token!, 'cancelled');
+  const expired = (await db.claim(await admit(3)))!;
+  expire(expired.id);
+  assert.equal(await db.saveFailure(expired.id, expired.lease_token!, 'expired'), false);
+});

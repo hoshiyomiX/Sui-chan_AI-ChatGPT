@@ -1,0 +1,85 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { consumeJob, publishPending } from '../src/jobs.ts';
+import worker from '../src/index.ts';
+import type { Env, Job } from '../src/types.ts';
+import type { Database } from '../src/database.ts';
+import type { Telegram } from '../src/telegram.ts';
+import { TelegramError } from '../src/telegram.ts';
+import { AIError } from '../src/ai.ts';
+
+const base: Job = { id:'j', update_id:1,user_id:2,chat_id:3,dialog_id:'d',model:'deepseek-v4.1-flash',mode:'assistant',prompt:'hello',status:'processing',result:null,attempts:1,lease_token:'lease',lease_until:Date.now()+180000,created_at:Date.now(),cancel_requested:0,sent_chunks:0,sending:0 };
+function fixture(overrides: Partial<Job> = {}) {
+  const job={...base,...overrides}; const states:string[]=[]; let generations=0; let sends=0;
+  const db={
+    claim:async()=>job, getJob:async()=>job,history:async()=>[],
+    saveResult:async(_id:string,_token:string,result:{text:string})=>{job.result=result.text;return true},
+    saveFailure:async(_id:string,_token:string,text:string)=>{job.result=text;return true},
+    startSend:async()=>{job.sending=1;return true},
+    finishChunk:async(_id:string,_token:string,n:number)=>{job.sent_chunks=n;job.sending=0;return true},
+    complete:async()=>{states.push('completed')},
+    fail:async(_id:string,_token:string,status:string)=>{states.push(status)},
+  } as unknown as Database;
+  const tg={send:async()=>{sends++;return 123}} as unknown as Telegram;
+  const generate=async()=>{generations++;return {text:'answer',inputTokens:1,outputTokens:1}};
+  return {job,db,tg,generate,states,counts:()=>({generations,sends})};
+}
+test('worker refuses unauthenticated webhook before touching storage',async()=>{
+  const env={TELEGRAM_WEBHOOK_SECRET:'expected'} as Env;
+  assert.equal((await worker.fetch(new Request('https://bot/telegram/webhook',{method:'POST',body:'{}'}),env)).status,403);
+  assert.equal((await worker.fetch(new Request('https://bot/telegram/webhook'),env)).status,405);
+});
+test('terminal provider failure sends a persisted readable error without fake usage',async()=>{
+  const f=fixture();
+  await consumeJob({} as Env,'j',f.db,f.tg,async()=>{throw new AIError('quota rejected',false)});
+  assert.match(f.job.result!,/gagal/i);assert.equal(f.counts().sends,1);
+});
+test('malformed update rejected before admission',async()=>{
+  const env={TELEGRAM_WEBHOOK_SECRET:'secret'} as Env;
+  for(const body of ['{','{}','{"update_id":1,"message":{"chat":null}}','{"update_id":1,"message":0}','{"update_id":1,"message":{"message_id":1,"chat":{"id":1,"type":"private"},"voice":{}}}']) {
+    const r=await worker.fetch(new Request('https://bot/telegram/webhook',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'secret'},body}),env);
+    assert.equal(r.status,400);
+  }
+});
+test('persisted AI result resumes without regenerating',async()=>{
+  const f=fixture({result:'saved answer'});
+  await consumeJob({} as Env,'j',f.db,f.tg,f.generate);
+  assert.deepEqual(f.counts(),{generations:0,sends:1});assert.deepEqual(f.states,['completed']);
+});
+test('cancelled job never calls provider',async()=>{
+  const f=fixture({cancel_requested:1});await consumeJob({} as Env,'j',f.db,f.tg,f.generate);
+  assert.deepEqual(f.counts(),{generations:0,sends:0});assert.deepEqual(f.states,['cancelled']);
+});
+test('cancellation between delivery checks and send claim releases job',async()=>{
+  const f=fixture({result:'saved'});
+  f.db.startSend=async()=>false;
+  await consumeJob({} as Env,'j',f.db,f.tg,f.generate);
+  assert.equal(f.counts().sends,0);assert.deepEqual(f.states,['cancelled']);
+});
+test('interrupted send is marked uncertain without replay',async()=>{
+  const f=fixture({result:'saved',sending:1});await consumeJob({} as Env,'j',f.db,f.tg,f.generate);
+  assert.equal(f.counts().sends,0);assert.deepEqual(f.states,['uncertain']);
+});
+test('outbox queue failure is visible and remains unpublished',async()=>{
+  let published=false;
+  const db={pendingOutbox:async()=>['j'],published:async()=>{published=true}} as unknown as Database;
+  const env={JOBS:{send:async()=>{throw Error('offline')}}} as unknown as Env;
+  await assert.rejects(publishPending(env,db)); assert.equal(published,false);
+});
+test('429 keeps durable answer and honors retry_after without marking uncertain',async()=>{
+  const f=fixture({result:'saved',attempts:3});
+  f.tg.send=async()=>{throw new TelegramError('rate limited',true,false,120)};
+  await assert.rejects(consumeJob({} as Env,'j',f.db,f.tg,f.generate),(error:unknown)=>{
+    assert.equal((error as {delaySeconds:number}).delaySeconds,120);return true;
+  });
+  assert.deepEqual(f.states,['pending']);assert.equal(f.counts().generations,0);
+});
+test('provider cooldown is persisted and used for queue retry',async()=>{
+  const f=fixture();let delay=0;
+  f.db.fail=async(_id,_token,status,seconds)=>{f.states.push(status);delay=seconds!};
+  const error=Object.assign(new AIError('rate limited',true),{retryAfter:300});
+  await assert.rejects(consumeJob({} as Env,'j',f.db,f.tg,async()=>{throw error}),e=>{
+    assert.equal((e as {delaySeconds:number}).delaySeconds,300);return true;
+  });
+  assert.equal(delay,300);assert.deepEqual(f.states,['pending']);
+});
