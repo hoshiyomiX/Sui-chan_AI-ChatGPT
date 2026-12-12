@@ -57,3 +57,13 @@ jobs:
         run: |
           test -n "$WORKER_SECRETS"
           printf '%s' "$WORKER_SECRETS" | npx wrangler secret bulk
+      - name: Synchronize Telegram commands
+        env:
+          WORKER_SECRETS: ${{ secrets.WORKER_SECRETS }}
+        run: |
+          node --input-type=module <<'JS'
+          import {spawnSync} from 'node:child_process';
+          const secrets=JSON.parse(process.env.WORKER_SECRETS);
+          const result=spawnSync('npm',['run','commands:sync'],{stdio:'inherit',env:{...process.env,TELEGRAM_BOT_TOKEN:secrets.TELEGRAM_BOT_TOKEN}});
+          process.exit(result.status??1);
+          JS

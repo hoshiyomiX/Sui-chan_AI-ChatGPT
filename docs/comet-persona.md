@@ -34,3 +34,6 @@ Automated tests verify actual provider message assembly, legacy artist users, ol
 - Runtime configuration is not centrally validated; generation limits remain fixed. Voice/image support and streaming previews remain unimplemented. These are recorded gaps, not completion claims.
 
 No live provider evaluation, deployment, webhook change or Telegram profile rename is performed by this implementation. Deploy through the existing manually triggered CI workflow after integration.
+# Conversational refinement
+
+The prompt now includes varied invented dialogue examples and explicit guidance against service-script openings, repeated introductions, automatic closing questions, and unnecessary headings. Romaji remains contextual; serious or technical requests can be plain. No automatic reasoning judge is used. `/reasoning <pesan>` is an explicit per-message request and does not alter the character or subsequent ordinary messages.
