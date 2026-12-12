@@ -1,6 +1,8 @@
-# ChatGPT Telegram Bot: **GPT-4. Fast. No daily limits. Special chat modes**
+# Super Idol ☆ Comet-chan Telegram Assistant
 
 Cloudflare Workers implementation: see [deployment instructions](docs/cloudflare-deployment.md) for the TypeScript bot using D1, Queues and RunComputer DeepSeek V4.1 Flash 1017. The Python/Docker instructions below describe the previous implementation.
+
+The Worker uses a permanent fan AI persona with Indonesian–Japanese romaji dialogue. See [persona behavior and configuration audit](docs/comet-persona.md) for compatibility, evidence and known limitations. This is not an official hololive service.
 
 <div align="center">
 <img src="https://raw.githubusercontent.com/karfly/chatgpt_telegram_bot/main/static/header.png" align="center" style="width: 100%" />

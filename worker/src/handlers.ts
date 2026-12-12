@@ -1,10 +1,8 @@
-import bundledModes from './config/modes.json' with { type: 'json' };
+import { PERSONA_ID, PERSONA_NAME, WELCOME } from './persona.ts';
 import type { Env, TelegramMessage, TelegramUpdate, TelegramUser } from './types.ts';
 import type { Database } from './database.ts';
 import type { Telegram } from './telegram.ts';
 
-export const modes: Record<string, { name: string; prompt_start?: string; welcome_message?: string }> = bundledModes;
-const enabledMode = (mode: string) => mode !== 'artist' && Object.hasOwn(modes, mode);
 const botUsername = (env: Env) => (env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '').toLowerCase();
 
 export function authorized(env: Env, user: TelegramUser, chatId: number): boolean {
@@ -53,25 +51,14 @@ export function addressed(env: Env, message: TelegramMessage): boolean {
     text.slice(entity.offset, entity.offset + entity.length).toLowerCase() === `@${username}`);
 }
 
-function plain(text: string): string {
-  return text.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&');
-}
+const help = `${PERSONA_NAME} ☆\n/retry – Coba lagi pesan terakhir\n/new – Mulai percakapan baru\n/cancel – Batalkan permintaan\n/mode – Tentang persona Comet-chan\n/settings – Lihat pengaturan\n/balance – Pemakaian token\n/help – Bantuan\n/help_group_chat – Petunjuk grup\n\nSuara dan gambar belum tersedia. Pesan yang diedit diabaikan; kirim pesan baru, ya.`;
 
-const help = 'Commands:\n/retry – Regenerate last answer\n/new – Start new dialog\n/cancel – Cancel current request\n/mode – Select chat mode\n/settings – Show settings\n/balance – Show token usage\n/help – Show help\n/help_group_chat – Group instructions\n\nVoice and image features are unavailable until provider support is verified. Edited messages are ignored; send a new message instead.';
-
-async function showModes(tg: Telegram, chatId: number, page = 0): Promise<void> {
-  const keys = Object.keys(modes).filter(enabledMode), perPage = 5;
-  if (!Number.isSafeInteger(page) || page < 0 || page * perPage >= keys.length) return;
-  const keyboard = keys.slice(page * perPage, (page + 1) * perPage).map(key => [{ text: modes[key].name, callback_data: `set_chat_mode|${key}` }]);
-  const navigation = [];
-  if (page > 0) navigation.push({ text: '«', callback_data: `show_chat_modes|${page - 1}` });
-  if ((page + 1) * perPage < keys.length) navigation.push({ text: '»', callback_data: `show_chat_modes|${page + 1}` });
-  if (navigation.length) keyboard.push(navigation);
-  await tg.send(chatId, `Select chat mode (${keys.length} modes available):`, { inline_keyboard: keyboard });
+async function showModes(tg: Telegram, chatId: number): Promise<void> {
+  await tg.send(chatId, `Aku ${PERSONA_NAME}, assistant AI buatan penggemar. Personaku tetap, tapi kamu bisa minta gaya jawaban lebih serius, ringkas, atau terperinci. Menu persona lama sudah dipensiunkan~`);
 }
 
 async function showSettings(env: Env, tg: Telegram, chatId: number): Promise<void> {
-  await tg.send(chatId, `Model: ${env.DEFAULT_MODEL}\nSettings apply to the next request.`, { inline_keyboard: [[{ text: `✅ ${env.DEFAULT_MODEL}`, callback_data: `set_settings|${env.DEFAULT_MODEL}` }]] });
+  await tg.send(chatId, `Persona: ${PERSONA_NAME}\nModel: ${env.DEFAULT_MODEL}\nPengaturan berlaku untuk permintaan berikutnya.`, { inline_keyboard: [[{ text: `✅ ${env.DEFAULT_MODEL}`, callback_data: `set_settings|${env.DEFAULT_MODEL}` }]] });
 }
 
 /** Only normal messages are processed. Edited messages never create or mutate jobs.
@@ -93,17 +80,8 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
     const parts = (callback.data || '').split('|');
     if (parts.length !== 2) return null;
     const [action, value] = parts;
-    if (action === 'show_chat_modes' && /^\d+$/.test(value)) {
-      await showModes(tg, message.chat.id, Number(value));
-    } else if (action === 'set_chat_mode') {
-      if (!enabledMode(value)) {
-        if (value === 'artist') await tg.send(message.chat.id, 'Image generation is unavailable until provider support is verified.');
-        return null;
-      }
-      await db.ensureUser(callback.from.id, env.DEFAULT_MODEL);
-      await db.setMode(callback.from.id, value);
-      await db.newDialog(callback.from.id);
-      await tg.send(message.chat.id, plain(modes[value].welcome_message || modes[value].name));
+    if (action === 'show_chat_modes' || action === 'set_chat_mode') {
+      await showModes(tg, message.chat.id);
     } else if (action === 'set_settings' && value === env.DEFAULT_MODEL) {
       await db.ensureUser(callback.from.id, env.DEFAULT_MODEL);
       await db.setModel(callback.from.id, value);
@@ -123,27 +101,26 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
 
   if (name && name !== 'retry') {
     if (!await db.recordUpdate(update.update_id)) return null;
-    const user = await db.ensureUser(userId, env.DEFAULT_MODEL);
+    await db.ensureUser(userId, env.DEFAULT_MODEL);
     switch (name) {
       case 'cancel':
-        await tg.send(chatId, await db.cancel(userId) ? '✅ Canceled' : 'Nothing to cancel...'); break;
+        await tg.send(chatId, await db.cancel(userId) ? 'Permintaan dibatalkan, ya.' : 'Belum ada permintaan yang perlu dibatalkan.'); break;
       case 'start':
         await db.newDialog(userId);
-        await tg.send(chatId, `Hi! I'm ChatGPT bot 🤖\n\n${help}`);
-        await showModes(tg, chatId); break;
+        await tg.send(chatId, `${WELCOME}\n\n${help}`); break;
       case 'help': await tg.send(chatId, help); break;
       case 'help_group_chat':
-        await tg.send(chatId, `Add the bot to your group and allow it to see messages (make it an admin if needed). Mention @${botUsername(env)} or reply to a message from the bot to get a reply.`); break;
+        await tg.send(chatId, `Tambahkan bot ke grup. Sebut @${botUsername(env)} atau balas pesanku agar aku menjawab. Pastikan bot bisa membaca pesan tersebut.`); break;
       case 'new':
         await db.newDialog(userId);
-        await tg.send(chatId, `Starting new dialog ✅\n${plain(modes[user.mode]?.welcome_message || '')}`); break;
+        await tg.send(chatId, `Percakapan baru dimulai~ ☆ Mau bahas apa?`); break;
       case 'mode': await showModes(tg, chatId); break;
       case 'settings': await showSettings(env, tg, chatId); break;
       case 'balance': {
         const usage = await db.usage(userId);
-        await tg.send(chatId, `Token usage:\nInput: ${usage.inputTokens}\nOutput: ${usage.outputTokens}\nRequests: ${usage.requests}\nRequests with unknown usage: ${usage.unknownUsage}\nCost is unavailable without verified provider pricing.`); break;
+        await tg.send(chatId, `Pemakaian token:\nInput: ${usage.inputTokens}\nOutput: ${usage.outputTokens}\nPermintaan: ${usage.requests}\nPemakaian tidak diketahui: ${usage.unknownUsage}\nBiaya belum diketahui tanpa harga penyedia yang terverifikasi.`); break;
       }
-      default: await tg.send(chatId, 'Unknown command. Use /help.');
+      default: await tg.send(chatId, 'Aku belum mengenali perintah itu. Cek /help, ya.');
     }
     return null;
   }
@@ -152,27 +129,23 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
     // Admission resolves the original job even if the user changed mode/dialog
     // since the first delivery. Returning it lets the caller retry publication.
     const user = await db.ensureUser(userId, env.DEFAULT_MODEL);
-    const result = await db.admit(update.update_id, userId, chatId, message.text || '', env.DEFAULT_MODEL, user.mode, user.dialog_id);
+    const result = await db.admit(update.update_id, userId, chatId, message.text || '', env.DEFAULT_MODEL, PERSONA_ID, user.dialog_id);
     return result.jobId ?? null;
   }
   if (!message.text && !name) {
-    if (await db.recordUpdate(update.update_id)) await tg.send(chatId, message.voice ? 'Voice transcription is unavailable until provider support is verified.' : 'Image and other media input is unavailable. Please send text.');
+    if (await db.recordUpdate(update.update_id)) await tg.send(chatId, message.voice ? 'Gomen, transkripsi suara belum tersedia. Kirim teks dulu, ya.' : 'Gambar dan media lain belum tersedia. Kirim teks dulu, ya.');
     return null;
   }
   const user = await db.ensureUser(userId, env.DEFAULT_MODEL);
   const prompt = name === 'retry' ? await db.lastPrompt(user.dialog_id) : (message.chat.type === 'private' ? message.text!.trim() : stripMention(env, message.text!));
   if (!prompt) {
-    if (await db.recordUpdate(update.update_id)) await tg.send(chatId, name === 'retry' ? 'No message to retry 🤷‍♂️' : 'You sent an empty message. Please try again!');
-    return null;
-  }
-  if (!enabledMode(user.mode)) {
-    if (await db.recordUpdate(update.update_id)) await tg.send(chatId, 'This mode is unavailable. Use /mode to select a text mode.');
+    if (await db.recordUpdate(update.update_id)) await tg.send(chatId, name === 'retry' ? 'Belum ada pesan untuk dicoba lagi.' : 'Pesanmu masih kosong. Coba kirim lagi, ya.');
     return null;
   }
   const configuredTimeout = Number(env.DIALOG_TIMEOUT_SECONDS ?? '1800');
   const timeout = Number.isFinite(configuredTimeout) && configuredTimeout >= 0 ? configuredTimeout : 1800;
   // Copy the current context into admission; later settings never alter this job.
-  const result = await db.admit(update.update_id, userId, chatId, prompt, env.DEFAULT_MODEL, user.mode, user.dialog_id, name === 'retry' ? undefined : Date.now()-timeout*1000);
-  if (result.kind === 'busy') await tg.send(chatId, '⏳ Please wait for a reply to the previous message, or /cancel it.');
+  const result = await db.admit(update.update_id, userId, chatId, prompt, env.DEFAULT_MODEL, PERSONA_ID, user.dialog_id, name === 'retry' ? undefined : Date.now()-timeout*1000);
+  if (result.kind === 'busy') await tg.send(chatId, 'Tunggu sebentar, aku masih mengerjakan pesan sebelumnya. Kamu bisa pakai /cancel.');
   return result.kind === 'accepted' || result.kind === 'duplicate' ? result.jobId ?? null : null;
 }

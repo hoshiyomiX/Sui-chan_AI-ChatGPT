@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressed, authorized, handleUpdate, modes, stripMention } from '../src/handlers.ts';
+import { addressed, authorized, handleUpdate, stripMention } from '../src/handlers.ts';
 import type { Env, TelegramMessage, TelegramUpdate } from '../src/types.ts';
 import type { Database } from '../src/database.ts';
 import type { Telegram } from '../src/telegram.ts';
@@ -72,10 +72,10 @@ test('prompt admission deduplicates, preserves busy state and captures immutable
   assert.equal(await f.run({ update_id: 1, message: message() }), 'job-1');
   assert.equal(await f.run({ update_id: 1, message: message() }), 'job-1');
   assert.equal(await f.run({ update_id: 2, message: message('next') }), null);
-  assert.equal(f.jobs.length, 1); assert.match(f.sent.at(-1)!.text, /wait|busy/i);
+  assert.equal(f.jobs.length, 1); assert.match(f.sent.at(-1)!.text, /tunggu/i);
   f.user.mode = 'code_assistant'; f.user.model = 'other'; f.user.dialog_id = 'other';
   assert.equal(await f.run({ update_id: 1, message: message() }), 'job-1');
-  assert.deepEqual(f.jobs[0], { prompt: 'hello', model: 'verified-model', mode: 'assistant', dialogId: 'dialog-1' });
+  assert.deepEqual(f.jobs[0], { prompt: 'hello', model: 'verified-model', mode: 'comet_v1', dialogId: 'dialog-1' });
   await f.run({ update_id: 3, message: message('/cancel') });
   await f.run({ update_id: 3, message: message('/cancel') });
   assert.equal(f.cancels, 1);
@@ -96,7 +96,7 @@ test('callback authorization checks clicker, chat, and original bot author', asy
   await f.run(callback('set_chat_mode|code_assistant', 1, 777), restricted);
   assert.equal(f.user.mode, 'assistant'); assert.equal(f.dialogs, 0);
   await f.run(callback('set_chat_mode|code_assistant', 2, 99, -10), restricted);
-  assert.equal(f.user.mode, 'code_assistant'); assert.equal(f.dialogs, 1);
+  assert.equal(f.user.mode, 'assistant'); assert.equal(f.dialogs, 0);
 });
 
 test('callbacks reject unknown modes/models, disabled artist and unknown actions', async () => {
@@ -105,14 +105,14 @@ test('callbacks reject unknown modes/models, disabled artist and unknown actions
   assert.equal(f.user.mode, 'assistant'); assert.equal(f.user.model, 'verified-model'); assert.equal(f.dialogs, 0); assert.equal(f.jobs.length, 0);
   await f.run({ ...callback('set_chat_mode|english_tutor'), update_id: 20 });
   await f.run({ ...callback('set_chat_mode|english_tutor'), update_id: 20 });
-  assert.equal(f.dialogs, 1); assert.equal(f.user.mode, 'english_tutor');
+  assert.equal(f.dialogs, 0); assert.equal(f.user.mode, 'assistant');
 });
 
 test('media unavailable and edited messages ignored', async () => {
   const f = fixture();
   await f.run({ update_id: 1, message: { ...message(), text: undefined, voice: { file_id: 'voice', duration: 2 } } });
   await f.run({ update_id: 2, message: { ...message(), text: undefined, photo: [{}] } as TelegramMessage });
-  assert.equal(f.jobs.length, 0); assert.equal(f.sent.length, 2); assert.ok(f.sent.every(s => /unavailable|not supported/i.test(s.text)));
+  assert.equal(f.jobs.length, 0); assert.equal(f.sent.length, 2); assert.ok(f.sent.every(s => /belum tersedia/i.test(s.text)));
   await f.run({ update_id: 3, edited_message: message('edited') });
   assert.equal(f.sent.length, 2);
 });
@@ -128,19 +128,17 @@ test('retry retains history, idle dialog rotates, settings only apply to future 
   assert.equal(f.dialogs, 1); assert.equal(f.jobs[1].dialogId, 'new-1');
 });
 
-test('all bundled text modes retain prompts and menus exclude Artist', async () => {
-  assert.equal(Object.keys(modes).length, 15);
-  assert.match(modes.sql_assistant.prompt_start!, /SQL/);
+test('permanent persona replaces mode menus and retains usage reporting', async () => {
   const f = fixture(); await f.run({ update_id: 1, message: message('/mode') });
-  assert.ok(!JSON.stringify(f.sent[0].markup).includes('set_chat_mode|artist'));
+  assert.match(f.sent[0].text,/Super Idol ☆ Comet-chan/); assert.equal(f.sent[0].markup,undefined);
   await f.run({ update_id: 2, message: message('/balance') });
-  assert.match(f.sent.at(-1)!.text, /12/); assert.match(f.sent.at(-1)!.text, /unknown/i);
+  assert.match(f.sent.at(-1)!.text, /12/); assert.match(f.sent.at(-1)!.text, /diketahui/i);
 });
 
 test('help explains edit and media limitations, group help explains addressing, settings offers only verified model', async () => {
   const f = fixture();
   await f.run({ update_id: 1, message: message('/help') });
-  assert.match(f.sent.at(-1)!.text, /Edited messages are ignored/);
+  assert.match(f.sent.at(-1)!.text, /Pesan yang diedit diabaikan/);
   await f.run({ update_id: 2, message: message('/help_group_chat') });
   assert.match(f.sent.at(-1)!.text, /@suibot/);
   await f.run({ update_id: 3, message: message('/settings') });
@@ -155,7 +153,13 @@ test('configured idle timeout uses seconds and empty retry does not admit a job'
   const empty = fixture(); empty.db.lastPrompt = async () => null as unknown as string;
   await empty.run({ update_id: 2, message: message('/retry') });
   await empty.run({ update_id: 2, message: message('/retry') });
-  assert.equal(empty.jobs.length, 0); assert.equal(empty.sent.length, 1); assert.match(empty.sent[0].text, /No message to retry/);
+  assert.equal(empty.jobs.length, 0); assert.equal(empty.sent.length, 1); assert.match(empty.sent[0].text, /Belum ada pesan/);
+});
+test('welcome identifies fan AI and legacy artist users admit permanent persona',async()=>{
+  const f=fixture();await f.run({update_id:80,message:message('/start')});
+  assert.match(f.sent[0].text,/Super Idol ☆ Comet-chan/);assert.match(f.sent[0].text,/AI buatan penggemar/);
+  f.user.mode='artist';await f.run({update_id:81,message:message('bantu kode')});
+  assert.equal(f.jobs[0].mode,'comet_v1');assert.equal(f.jobs[0].prompt,'bantu kode');
 });
 
 test('duplicate retry republishes original job even after current dialog loses its last prompt', async () => {

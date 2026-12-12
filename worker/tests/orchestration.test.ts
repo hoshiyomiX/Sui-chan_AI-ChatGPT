@@ -24,6 +24,18 @@ function fixture(overrides: Partial<Job> = {}) {
   const generate=async()=>{generations++;return {text:'answer',inputTokens:1,outputTokens:1}};
   return {job,db,tg,generate,states,counts:()=>({generations,sends})};
 }
+test('legacy artist job generates as Comet with Indonesian romaji and retains user input',async()=>{
+  const f=fixture({mode:'artist'});
+  await consumeJob({} as Env,'j',f.db,f.tg,async(_env,messages)=>{
+    assert.equal(messages[0].role,'system');
+    assert.match(messages[0].content,/Super Idol ☆ Comet-chan/);
+    assert.match(messages[0].content,/kawaii.*kitaa.*gomen/);
+    assert.match(messages[0].content,/Indonesia/);
+    assert.equal(messages.at(-1)?.content,'hello');
+    return {text:'Kitaa! Berhasil~',inputTokens:1,outputTokens:1};
+  });
+  assert.deepEqual(f.states,['completed']);
+});
 test('worker refuses unauthenticated webhook before touching storage',async()=>{
   const env={TELEGRAM_WEBHOOK_SECRET:'expected'} as Env;
   assert.equal((await worker.fetch(new Request('https://bot/telegram/webhook',{method:'POST',body:'{}'}),env)).status,403);

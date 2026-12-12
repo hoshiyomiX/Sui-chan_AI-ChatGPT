@@ -1,7 +1,7 @@
 import { Database } from './database.ts';
 import { Telegram, TelegramError, splitText } from './telegram.ts';
 import { generate, AIError } from './ai.ts';
-import modes from './config/modes.json' with { type: 'json' };
+import { SYSTEM_PROMPT } from './persona.ts';
 import type { Env } from './types.ts';
 
 export class RetryJobError extends Error {
@@ -29,10 +29,9 @@ export async function consumeJob(env: Env, jobId: string, db = new Database(env.
     if (job.cancel_requested) { await db.fail(jobId, token, 'cancelled'); return; }
     let result = job.result;
     if (result === null) {
-      const mode = (modes as Record<string, { prompt_start?: string }>)[job.mode];
       try {
         const answer = await generator(env, [
-          {role:'system',content: mode?.prompt_start || 'You are a helpful assistant.'},
+          {role:'system',content: SYSTEM_PROMPT},
           ...await db.history(job.dialog_id),
           {role:'user',content:job.prompt},
         ], undefined, job.model);
