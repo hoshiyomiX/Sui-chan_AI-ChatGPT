@@ -42,6 +42,7 @@ function setup(t: { after(fn: () => void): void }) {
   t.after(() => sqlite.close());
   sqlite.exec(readFileSync(new URL('../migrations/0001_initial.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0002_reasoning.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0003_delivery.sql', import.meta.url), 'utf8'));
   const adapter = {
     prepare: (sql: string) => new SQLiteStatement(sqlite, sql),
     async batch(statements: SQLiteStatement[]) {
@@ -66,6 +67,18 @@ function setup(t: { after(fn: () => void): void }) {
   };
   return { db, sqlite, expire, admit };
 }
+test('delivery payload is frozen and format replacement clears only a rejected send',async t=>{
+ const {db,admit}=setup(t);const id=await admit();const job=(await db.claim(id))!;const token=job.lease_token!;
+ await db.saveResult(id,token,{text:'raw',inputTokens:1,outputTokens:1});
+ assert.equal(await db.saveDelivery(id,token,'first'),true);
+ assert.equal(await db.saveDelivery(id,token,'different'),false);
+ assert.equal((await db.getJob(id))!.delivery_plan,'first');
+ await db.startSend(id,token);
+ assert.equal(await db.replaceRejectedDelivery(id,'wrong','replacement'),false);
+ assert.equal(await db.replaceRejectedDelivery(id,token,'replacement'),true);
+ assert.equal((await db.getJob(id))!.sending,0);
+ assert.equal((await db.getJob(id))!.result,'raw');
+});
 test('reasoning is atomically admitted and duplicates cannot change it',async t=>{
   const {db}=setup(t);const user=await db.ensureUser(1,'model');
   const admitted=await db.admit(900,1,1,'problem','model','comet_v1',user.dialog_id,undefined,true);

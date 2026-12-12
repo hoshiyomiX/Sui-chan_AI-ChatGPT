@@ -15,12 +15,14 @@ function fixture(overrides: Partial<Job> = {}) {
     claim:async()=>job, getJob:async()=>job,history:async()=>[],
     saveResult:async(_id:string,_token:string,result:{text:string})=>{job.result=result.text;return true},
     saveFailure:async(_id:string,_token:string,text:string)=>{job.result=text;return true},
+    saveDelivery:async(_id:string,_token:string,payload:string)=>{job.delivery_plan=payload;return true},
+    replaceRejectedDelivery:async(_id:string,_token:string,payload:string)=>{job.delivery_plan=payload;job.sending=0;return true},
     startSend:async()=>{job.sending=1;return true},
-    finishChunk:async(_id:string,_token:string,n:number)=>{job.sent_chunks=n;job.sending=0;return true},
+    finishChunk:async(_id:string,_token:string,n:number,payload?:string)=>{job.sent_chunks=n;job.sending=0;if(payload)job.delivery_plan=payload;return true},
     complete:async()=>{states.push('completed')},
     fail:async(_id:string,_token:string,status:string)=>{states.push(status)},
   } as unknown as Database;
-  const tg={send:async()=>{sends++;return 123}} as unknown as Telegram;
+  const tg={send:async()=>{sends++;return 123},sendFormatted:async()=>tg.send(3,''),sendRich:async()=>tg.send(3,'')} as unknown as Telegram;
   const generate=async()=>{generations++;return {text:'answer',inputTokens:1,outputTokens:1}};
   return {job,db,tg,generate,states,counts:()=>({generations,sends})};
 }
@@ -35,6 +37,37 @@ test('legacy artist job generates as Comet with Indonesian romaji and retains us
     return {text:'Kitaa! Berhasil~',inputTokens:1,outputTokens:1};
   });
   assert.deepEqual(f.states,['completed']);
+});
+test('format rejection persists fallback before sending and freezes acknowledged payload',async()=>{
+  const f=fixture({result:'**hello**'});const events:string[]=[];
+  f.tg.sendRich=async()=>{events.push('rich');assert.ok(f.job.delivery_plan);throw new TelegramError('format',false,false,undefined,true)};
+  f.db.replaceRejectedDelivery=async(_id,_token,payload)=>{events.push('persist');f.job.delivery_plan=payload;f.job.sending=0;return true};
+  f.tg.sendFormatted=async(_chat,payload)=>{events.push('entities');assert.equal(payload.text.trim(),'hello');return 42};
+  await consumeJob({TELEGRAM_RICH_MESSAGES:'true'} as Env,'j',f.db,f.tg,f.generate);
+  assert.deepEqual(events,['rich','persist','entities']);assert.deepEqual(f.states,['completed']);
+  assert.match(f.job.delivery_plan!,/42/);assert.equal(f.job.result,'**hello**');
+});
+test('unknown rich send outcome never falls back',async()=>{
+  const f=fixture({result:'**hello**'});
+  f.tg.sendRich=async()=>{throw new TelegramError('network',true,true)};
+  await consumeJob({TELEGRAM_RICH_MESSAGES:'true'} as Env,'j',f.db,f.tg,f.generate);
+  assert.deepEqual(f.states,['uncertain']);assert.equal(f.counts().sends,0);
+});
+test('legacy partial answers retain original plain chunk boundaries',async()=>{
+  const f=fixture({result:'x'.repeat(4096)+'**tail**',sent_chunks:1});const sent:string[]=[];
+  f.tg.send=async(_chat,text)=>{sent.push(text);return 7};
+  f.tg.sendFormatted=async()=>{assert.fail('legacy payload reformatted')};
+  await consumeJob({TELEGRAM_RICH_MESSAGES:'true'} as Env,'j',f.db,f.tg,f.generate);
+  assert.deepEqual(sent,['**tail**']);assert.equal(f.job.sent_chunks,2);
+});
+test('persisted payload resumes after acknowledged part without changing renderer or transport',async()=>{
+  const delivery_plan=JSON.stringify({version:1,parts:[{method:'plain',payload:'already sent',fallback:[],messageId:4},{method:'plain',payload:'frozen tail',fallback:[]}]});
+  const f=fixture({result:'different **raw** text',sent_chunks:1,delivery_plan});const sent:string[]=[];
+  f.tg.send=async(_chat,text)=>{sent.push(text);return 8};
+  f.db.saveDelivery=async()=>{assert.fail('persisted payload replaced')};
+  await consumeJob({TELEGRAM_RICH_MESSAGES:'true'} as Env,'j',f.db,f.tg,f.generate);
+  assert.deepEqual(sent,['frozen tail']);assert.equal(f.counts().generations,0);
+  assert.equal(JSON.parse(f.job.delivery_plan!).parts[0].messageId,4);
 });
 test('worker refuses unauthenticated webhook before touching storage',async()=>{
   const env={TELEGRAM_WEBHOOK_SECRET:'expected'} as Env;

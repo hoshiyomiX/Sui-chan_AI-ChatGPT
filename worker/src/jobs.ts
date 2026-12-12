@@ -1,5 +1,7 @@
 import { Database } from './database.ts';
-import { Telegram, TelegramError, splitText } from './telegram.ts';
+import { Telegram, TelegramError } from './telegram.ts';
+import { planDelivery, type DeliveryPlan } from './delivery.ts';
+import type { TextPayload } from './formatting.ts';
 import { generate, AIError } from './ai.ts';
 import { SYSTEM_PROMPT } from './persona.ts';
 import type { Env } from './types.ts';
@@ -44,13 +46,29 @@ export async function consumeJob(env: Env, jobId: string, db = new Database(env.
         if (!await db.saveFailure(jobId,token,result)) return;
       }
     }
-    const chunks = splitText(result);
-    for (let index=job.sent_chunks; index<chunks.length; index++) {
+    const plan: DeliveryPlan = job.delivery_plan ? JSON.parse(job.delivery_plan) : planDelivery(result,env.TELEGRAM_RICH_MESSAGES==='true',job.sent_chunks>0);
+    if (plan.version!==1 || !Array.isArray(plan.parts)) throw new Error('Unknown delivery plan');
+    if (!job.delivery_plan && !await db.saveDelivery(jobId,token,JSON.stringify(plan))) return;
+    for (let index=job.sent_chunks; index<plan.parts.length; index++) {
       if ((await db.getJob(jobId))?.cancel_requested) { await db.fail(jobId,token,'cancelled');return; }
       if (!await db.startSend(jobId,token)) {await db.fail(jobId,token,'cancelled');return;}
       outbound = true;
-      await tg.send(job.chat_id,chunks[index]);
-      if (!await db.finishChunk(jobId,token,index+1)) return;
+      const part=plan.parts[index];
+      let messageId: number;
+      try {
+        messageId=part.method==='rich' ? await tg.sendRich(job.chat_id,part.payload as string)
+          : part.method==='entities' ? await tg.sendFormatted(job.chat_id,part.payload as TextPayload)
+          : await tg.send(job.chat_id,part.payload as string);
+      } catch(error) {
+        if (!(error instanceof TelegramError) || !error.formatRejected || !part.fallback.length) throw error;
+        plan.parts.splice(index,1,...part.fallback);
+        if (!await db.replaceRejectedDelivery(jobId,token,JSON.stringify(plan))) return;
+        outbound=false;
+        index--;
+        continue;
+      }
+      part.messageId=messageId;
+      if (!await db.finishChunk(jobId,token,index+1,JSON.stringify(plan))) return;
       outbound = false;
     }
     await db.complete(jobId,token);

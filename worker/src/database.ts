@@ -177,9 +177,22 @@ export class Database {
     return result.results.length > 0;
   }
 
-  async finishChunk(jobId: string, token: string, index: number): Promise<boolean> {
-    const result = await this.sql(`UPDATE jobs SET sent_chunks = ?, sending = 0
-      WHERE id = ? AND ${OWNED} AND sending = 1 AND sent_chunks + 1 = ? RETURNING id`, index, jobId, token, Date.now(), index).all();
+  async saveDelivery(jobId:string,token:string,payload:string):Promise<boolean> {
+    const result=await this.sql(`UPDATE jobs SET delivery_plan = ? WHERE id = ? AND ${OWNED}
+      AND result IS NOT NULL AND delivery_plan IS NULL AND sending = 0 AND cancel_requested = 0 RETURNING id`,payload,jobId,token,Date.now()).all();
+    return result.results.length>0;
+  }
+
+  // Only call following a definite API rejection: no message was accepted.
+  async replaceRejectedDelivery(jobId:string,token:string,payload:string):Promise<boolean> {
+    const result=await this.sql(`UPDATE jobs SET delivery_plan = ?, sending = 0 WHERE id = ? AND ${OWNED}
+      AND sending = 1 RETURNING id`,payload,jobId,token,Date.now()).all();
+    return result.results.length>0;
+  }
+
+  async finishChunk(jobId: string, token: string, index: number, payload?:string): Promise<boolean> {
+    const result = await this.sql(`UPDATE jobs SET sent_chunks = ?, sending = 0, delivery_plan = COALESCE(?, delivery_plan)
+      WHERE id = ? AND ${OWNED} AND sending = 1 AND sent_chunks + 1 = ? RETURNING id`, index, payload??null, jobId, token, Date.now(), index).all();
     return result.results.length > 0;
   }
 

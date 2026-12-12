@@ -10,6 +10,7 @@ export interface Env {
   TELEGRAM_BOT_ID: string;
   ALLOWED_TELEGRAM_USERS?: string;
   DIALOG_TIMEOUT_SECONDS?: string;
+  TELEGRAM_RICH_MESSAGES?: string;
 }
 export interface TelegramUser { id: number; username?: string; is_bot?: boolean }
 export interface TelegramMessage {
@@ -46,6 +47,7 @@ export interface Job {
   sent_chunks: number;
   sending: number;
   reasoning?: number;
+  delivery_plan?: string | null;
 }
 export interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: string }
 export interface AIResult { text: string; inputTokens: number | null; outputTokens: number | null }

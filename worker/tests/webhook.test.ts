@@ -30,13 +30,14 @@ test('webhook publication failure, duplicate retry, queue completion and permane
   const sql=new DatabaseSync(':memory:');
   sql.exec(readFileSync(new URL('../migrations/0001_initial.sql',import.meta.url),'utf8'));
   sql.exec(readFileSync(new URL('../migrations/0002_reasoning.sql',import.meta.url),'utf8'));
+  sql.exec(readFileSync(new URL('../migrations/0003_delivery.sql',import.meta.url),'utf8'));
   const published:string[]=[];let offline=true;let sends=0;let completions=0;
   const env={DB:d1(sql),JOBS:{send:async(body:{jobId:string})=>{if(offline)throw Error('queue offline');published.push(body.jobId)}},TELEGRAM_WEBHOOK_SECRET:'secret',TELEGRAM_BOT_TOKEN:'test-token',TELEGRAM_BOT_ID:'99',TELEGRAM_BOT_USERNAME:'bot',DEFAULT_MODEL:'deepseek-v4.1-flash-1017',OPENAI_BASE_URL:'https://provider.test/v1',OPENAI_API_KEY:'test-key'} as unknown as Env;
   const request=()=>new Request('https://bot/telegram/webhook',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'secret'},body:JSON.stringify({update_id:1,message:{message_id:1,from:{id:2},chat:{id:2,type:'private'},text:'hi'}})});
   const original=globalThis.fetch;
   globalThis.fetch=async(input,init)=>{
     if(String(input).includes('provider.test')) {completions++;return Response.json({choices:[{message:{content:'hello'}}],usage:{prompt_tokens:2,completion_tokens:1}})}
-    sends++;assert.equal(JSON.parse(String(init?.body)).text,'hello');return Response.json({ok:true,result:{message_id:10}});
+    sends++;assert.equal(JSON.parse(String(init?.body)).text.trim(),'hello');return Response.json({ok:true,result:{message_id:10}});
   };
   try {
     assert.equal((await worker.fetch(request(),env)).status,503);
@@ -56,13 +57,14 @@ test('third successful generation survives Telegram throttling and resumes the s
   const sql=new DatabaseSync(':memory:');
   sql.exec(readFileSync(new URL('../migrations/0001_initial.sql',import.meta.url),'utf8'));
   sql.exec(readFileSync(new URL('../migrations/0002_reasoning.sql',import.meta.url),'utf8'));
+  sql.exec(readFileSync(new URL('../migrations/0003_delivery.sql',import.meta.url),'utf8'));
   try {
     const db=new Database(d1(sql));const user=await db.ensureUser(2,'model');
     const admitted=await db.admit(1,2,2,'hello','model','assistant',user.dialog_id);
     const id=admitted.jobId!;
     sql.prepare('UPDATE jobs SET attempts=2 WHERE id=?').run(id);
     let limited=true,generations=0;
-    const tg={send:async()=>{if(limited)throw new TelegramError('throttled',true,false,120);return 10}} as unknown as Telegram;
+    const tg={sendFormatted:async()=>{if(limited)throw new TelegramError('throttled',true,false,120);return 10}} as unknown as Telegram;
     const generator=async()=>{generations++;return {text:'answer',inputTokens:2,outputTokens:1}};
     await assert.rejects(consumeJob({} as Env,id,db,tg,generator));
     assert.equal((await db.getJob(id))!.status,'pending');
