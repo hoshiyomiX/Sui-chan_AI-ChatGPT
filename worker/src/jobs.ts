@@ -4,7 +4,7 @@ import { planDelivery, type DeliveryPlan } from './delivery.ts';
 import type { TextPayload } from './formatting.ts';
 import { generate, AIError } from './ai.ts';
 import { SYSTEM_PROMPT } from './persona.ts';
-import type { Env } from './types.ts';
+import type { Env, DeliveryTarget } from './types.ts';
 
 export class RetryJobError extends Error {
   readonly delaySeconds: number;
@@ -25,12 +25,19 @@ export async function consumeJob(env: Env, jobId: string, db = new Database(env.
   const job = await db.claim(jobId);
   if (!job?.lease_token) return;
   const token = job.lease_token;
+  const target:DeliveryTarget=job.delivery_target?JSON.parse(job.delivery_target):{};
   let outbound = false;
   try {
     if (job.sending) { await db.fail(jobId, token, 'uncertain'); return; }
     if (job.cancel_requested) { await db.fail(jobId, token, 'cancelled'); return; }
     let result = job.result;
     if (result === null) {
+      // Ephemeral hints are best-effort and never participate in final-send state.
+      if(typeof tg.call==='function') {
+        await tg.call('sendChatAction',{chat_id:job.chat_id,action:'typing',...(target.message_thread_id?{message_thread_id:target.message_thread_id}:{})}).catch(()=>{});
+        if(env.TELEGRAM_DRAFT_PREVIEW==='true'&&job.chat_id===job.user_id&&!target.direct_messages_topic_id)
+          await tg.call('sendMessageDraft',{chat_id:job.chat_id,draft_id:job.update_id+1,text:'',can_stop:true,...(target.message_thread_id?{message_thread_id:target.message_thread_id}:{})}).catch(()=>{});
+      }
       try {
         const answer = await generator(env, [
           {role:'system',content: SYSTEM_PROMPT},
@@ -56,9 +63,9 @@ export async function consumeJob(env: Env, jobId: string, db = new Database(env.
       const part=plan.parts[index];
       let messageId: number;
       try {
-        messageId=part.method==='rich' ? await tg.sendRich(job.chat_id,part.payload as string)
-          : part.method==='entities' ? await tg.sendFormatted(job.chat_id,part.payload as TextPayload)
-          : await tg.send(job.chat_id,part.payload as string);
+        messageId=part.method==='rich' ? await tg.sendRich(job.chat_id,part.payload as string,target)
+          : part.method==='entities' ? await tg.sendFormatted(job.chat_id,part.payload as TextPayload,target)
+          : await tg.send(job.chat_id,part.payload as string,undefined,target);
       } catch(error) {
         if (!(error instanceof TelegramError) || !error.formatRejected || !part.fallback.length) throw error;
         plan.parts.splice(index,1,...part.fallback);

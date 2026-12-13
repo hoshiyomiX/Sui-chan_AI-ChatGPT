@@ -48,6 +48,17 @@ test('allowlist accepts usernames, positive users and negative chats; malformed 
   assert.equal(authorized({ ...env, ALLOWED_TELEGRAM_USERS: '42,-10' }, { id: 5 }, -10), true);
   for (const list of ['42', '-10', '[invalid', '[false]']) assert.equal(authorized({ ...env, ALLOWED_TELEGRAM_USERS: list }, { id: 1, username: 'Alice' }, 1), false);
 });
+test('media captions are text input with an explicit provider capability boundary',async()=>{
+ const f=fixture();
+ await f.run({update_id:88,message:{...message(),text:undefined,caption:'Explain this caption'}});
+ assert.match(f.jobs[0].prompt,/Explain this caption/);
+ assert.match(f.jobs[0].prompt,/media.*belum|belum.*media/i);
+});
+test('inline callbacks are acknowledged without treating inline IDs as chat authorization',async()=>{
+ const f=fixture();
+ await f.run({update_id:89,callback_query:{id:'inline',from:{id:1},inline_message_id:'opaque',data:'set_settings|verified-model'}});
+ assert.deepEqual(f.answers,['inline']);assert.equal(f.sent.length,0);
+});
 
 test('groups require exact configured mention or reply identity', () => {
   assert.equal(addressed(env, message()), true);

@@ -26,6 +26,14 @@ function fixture(overrides: Partial<Job> = {}) {
   const generate=async()=>{generations++;return {text:'answer',inputTokens:1,outputTokens:1}};
   return {job,db,tg,generate,states,counts:()=>({generations,sends})};
 }
+test('typing and draft failures cannot prevent generation or change frozen reply target',async()=>{
+ const target={message_thread_id:7,reply_parameters:{message_id:9,allow_sending_without_reply:true}};
+ const f=fixture({chat_id:2,delivery_target:JSON.stringify(target)});const methods:string[]=[];
+ f.tg.call=async(method:any)=>{methods.push(method);throw new Error('preview unavailable');};
+ f.tg.sendFormatted=async(chat,_payload,destination)=>{assert.equal(chat,2);assert.deepEqual(destination,target);return 10;};
+ await consumeJob({TELEGRAM_DRAFT_PREVIEW:'true'} as Env,'j',f.db,f.tg,f.generate);
+ assert.deepEqual(methods,['sendChatAction','sendMessageDraft']);assert.deepEqual(f.states,['completed']);
+});
 test('legacy artist job generates as Comet with Indonesian romaji and retains user input',async()=>{
   const f=fixture({mode:'artist'});
   await consumeJob({} as Env,'j',f.db,f.tg,async(_env,messages)=>{

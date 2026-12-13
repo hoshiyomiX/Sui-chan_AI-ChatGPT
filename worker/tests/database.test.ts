@@ -43,6 +43,7 @@ function setup(t: { after(fn: () => void): void }) {
   sqlite.exec(readFileSync(new URL('../migrations/0001_initial.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0002_reasoning.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0003_delivery.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0004_contexts.sql', import.meta.url), 'utf8'));
   const adapter = {
     prepare: (sql: string) => new SQLiteStatement(sqlite, sql),
     async batch(statements: SQLiteStatement[]) {
@@ -67,6 +68,32 @@ function setup(t: { after(fn: () => void): void }) {
   };
   return { db, sqlite, expire, admit };
 }
+test('scoped dialogs isolate legacy history and atomically freeze admission destinations',async t=>{
+ const {db}=setup(t);const legacy=await db.ensureUser(1,'m');
+ const a=await db.ensureUser(1,'m','1:-10:thread:7');const b=await db.ensureUser(1,'m','1:1:chat:0');
+ assert.notEqual(a.dialog_id,b.dialog_id);assert.notEqual(a.dialog_id,legacy.dialog_id);
+ const target={message_thread_id:7,reply_parameters:{message_id:9,allow_sending_without_reply:true}};
+ const result=await db.admit(700,1,-10,'hello','m','comet',a.dialog_id,undefined,false,target,'1:-10:thread:7');
+ await db.admit(700,1,88,'changed','m','comet',b.dialog_id,undefined,false,{},'1:1:chat:0');
+ const job=(await db.getJob(result.jobId!))!;
+ assert.deepEqual(JSON.parse(job.delivery_target!),target);assert.equal(job.chat_id,-10);assert.equal(job.dialog_id,a.dialog_id);
+ await db.newDialog(1,'1:-10:thread:7');
+ assert.equal((await db.ensureUser(1,'m','1:1:chat:0')).dialog_id,b.dialog_id);
+ assert.equal((await db.getUser(1))!.dialog_id,legacy.dialog_id);
+});
+test('stopped drafts cancel only the exact private chat, thread and draft admission',async t=>{
+ const {db}=setup(t);const user=await db.ensureUser(1,'m');
+ const a=await db.admit(800,1,1,'x','m','comet',user.dialog_id,undefined,false,{message_thread_id:7});
+ assert.equal(await db.cancelDraft(1,801,8),false);
+ assert.equal(await db.cancelDraft(2,801,7),false);
+ assert.equal(await db.cancelDraft(1,800,7),false);
+ assert.equal(await db.cancelDraft(1,801,7),true);
+ assert.equal((await db.getJob(a.jobId!))?.status,'cancelled');
+});
+test('first scoped interaction creates a separate fresh dialog for a new user',async t=>{
+ const {db}=setup(t);const scoped=await db.ensureUser(55,'m','55:55:chat:0');
+ assert.notEqual(scoped.dialog_id,(await db.getUser(55))!.dialog_id);
+});
 test('delivery payload is frozen and format replacement clears only a rejected send',async t=>{
  const {db,admit}=setup(t);const id=await admit();const job=(await db.claim(id))!;const token=job.lease_token!;
  await db.saveResult(id,token,{text:'raw',inputTokens:1,outputTokens:1});

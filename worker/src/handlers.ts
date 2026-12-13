@@ -1,6 +1,7 @@
 import { PERSONA_ID, PERSONA_NAME, WELCOME } from './persona.ts';
 import {renderHelp,resolveCommand} from './commands.ts';
 import {supportsReasoning} from './reasoning.ts';
+import {contextKey,targetFor,dispatchUpdate,type EventHandlers} from './routing.ts';
 import type { Env, TelegramMessage, TelegramUpdate, TelegramUser } from './types.ts';
 import type { Database } from './database.ts';
 import type { Telegram } from './telegram.ts';
@@ -68,7 +69,18 @@ async function showSettings(env: Env, tg: Telegram, chatId: number): Promise<voi
  * therefore leave a missing reply; Telegram does not offer an idempotent send key.
  * Prompt admission owns its atomic update deduplication and per-user busy check.
  */
-export async function handleUpdate(env: Env, update: TelegramUpdate, db: Database, tg: Telegram): Promise<string | null> {
+export async function handleUpdate(env: Env, update: TelegramUpdate, db: Database, tg: Telegram, extensions:EventHandlers={}): Promise<string | null> {
+  if(update.stopped_message_generation&&env.TELEGRAM_DRAFT_PREVIEW==='true') {
+    const stopped=update.stopped_message_generation as {chat?:{id:number;type:string};draft_id?:number;message_thread_id?:number};
+    if(stopped.chat?.type==='private'&&Number.isSafeInteger(stopped.chat.id)&&Number.isSafeInteger(stopped.draft_id)&&
+      (stopped.message_thread_id===undefined||Number.isSafeInteger(stopped.message_thread_id)))
+      await db.cancelDraft(stopped.chat.id,stopped.draft_id!,stopped.message_thread_id);
+    return null;
+  }
+  if(!update.message&&!update.edited_message&&!update.callback_query){
+    const outcome=await dispatchUpdate(update,extensions);
+    console.info(JSON.stringify({updateId:update.update_id,event:Object.keys(update).find(k=>k!=='update_id'),outcome}));return null;
+  }
   if (update.edited_message) return null;
   const callback = update.callback_query;
   if (callback) {
@@ -92,7 +104,12 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
   }
 
   const message = update.message;
+  if(message&&!message.text&&message.caption) message.text=`${message.caption}\n\n[Catatan: isi media belum dianalisis; hanya caption yang tersedia.]`;
   if (!message?.from || !authorized(env, message.from, message.chat.id)) return null;
+  const target=targetFor(message),scope=contextKey(message.from.id,message.chat.id,target);
+  const original=tg;
+  tg=Object.create(original) as Telegram;
+  tg.send=(chat,text,markup)=>original.send(chat,text,markup,target);
   const command = /^\/([a-z_]+)(?:@([a-z0-9_]+))?(?=\s|$)/i.exec(message.text || '');
   if (command?.[2] && command[2].toLowerCase() !== botUsername(env)) return null;
   const directedCommand = !!command?.[2] && command[2].toLowerCase() === botUsername(env);
@@ -102,18 +119,18 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
 
   if (name && name !== 'retry' && name !== 'reasoning') {
     if (!await db.recordUpdate(update.update_id)) return null;
-    await db.ensureUser(userId, env.DEFAULT_MODEL);
+    await db.ensureUser(userId, env.DEFAULT_MODEL,scope);
     switch (name) {
       case 'cancel':
         await tg.send(chatId, await db.cancel(userId) ? 'Oke, aku sudah minta prosesnya berhenti. Kalau masih berjalan, prosesnya perlu waktu untuk membaca pembatalanmu.' : 'Sekarang nggak ada permintaan aktif yang perlu kita batalkan.'); break;
       case 'start':
-        await db.newDialog(userId);
+        await db.newDialog(userId,scope);
         await tg.send(chatId, `${WELCOME}\n\n${help}`); break;
       case 'help': await tg.send(chatId, help); break;
       case 'help_group_chat':
         await tg.send(chatId, `Tambahkan bot ke grup. Sebut @${botUsername(env)} atau balas pesanku agar aku menjawab. Pastikan bot bisa membaca pesan tersebut.`); break;
       case 'new':
-        await db.newDialog(userId);
+        await db.newDialog(userId,scope);
         await tg.send(chatId, `Kita mulai obrolan baru dari sini, ya~ ☆`); break;
       case 'persona': await showModes(tg, chatId); break;
       case 'settings': await showSettings(env, tg, chatId); break;
@@ -129,7 +146,7 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
   if (await db.hasUpdate(update.update_id)) {
     // Admission resolves the original job even if the user changed mode/dialog
     // since the first delivery. Returning it lets the caller retry publication.
-    const user = await db.ensureUser(userId, env.DEFAULT_MODEL);
+    const user = await db.ensureUser(userId, env.DEFAULT_MODEL,scope);
     const result = await db.admit(update.update_id, userId, chatId, message.text || '', env.DEFAULT_MODEL, PERSONA_ID, user.dialog_id);
     return result.jobId ?? null;
   }
@@ -137,7 +154,7 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
     if (await db.recordUpdate(update.update_id)) await tg.send(chatId, message.voice ? 'Gomen, transkripsi suara belum tersedia. Kirim teks dulu, ya.' : 'Gambar dan media lain belum tersedia. Kirim teks dulu, ya.');
     return null;
   }
-  const user = await db.ensureUser(userId, env.DEFAULT_MODEL);
+  const user = await db.ensureUser(userId, env.DEFAULT_MODEL,scope);
   const previous = name==='retry' ? await db.lastRequest(user.dialog_id) : null;
   const reasoning = name==='reasoning' || previous?.reasoning===1;
   const argumentsText=name==='reasoning'?message.text!.slice(command![0].length):message.text!;
@@ -153,7 +170,7 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
   const configuredTimeout = Number(env.DIALOG_TIMEOUT_SECONDS ?? '1800');
   const timeout = Number.isFinite(configuredTimeout) && configuredTimeout >= 0 ? configuredTimeout : 1800;
   // Copy the current context into admission; later settings never alter this job.
-  const result = await db.admit(update.update_id, userId, chatId, prompt, env.DEFAULT_MODEL, PERSONA_ID, user.dialog_id, name === 'retry' ? undefined : Date.now()-timeout*1000, reasoning);
+  const result = await db.admit(update.update_id, userId, chatId, prompt, env.DEFAULT_MODEL, PERSONA_ID, user.dialog_id, name === 'retry' ? undefined : Date.now()-timeout*1000, reasoning,target,scope);
   if (result.kind === 'busy') await tg.send(chatId, 'Tunggu sebentar, ya. Aku masih mengerjakan pesanmu yang tadi. Kalau mau berhenti, pakai /cancel.');
   return result.kind === 'accepted' || result.kind === 'duplicate' ? result.jobId ?? null : null;
 }

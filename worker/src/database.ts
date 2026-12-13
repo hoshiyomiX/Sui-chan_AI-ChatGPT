@@ -1,4 +1,4 @@
-import type { AIResult, ChatMessage, Job } from './types.ts';
+import type { AIResult, ChatMessage, Job, DeliveryTarget } from './types.ts';
 
 export interface User {
   id: number;
@@ -22,26 +22,35 @@ export class Database {
     return this.db.prepare(query).bind(...values);
   }
 
-  async ensureUser(userId: number, model: string): Promise<User> {
+  async ensureUser(userId: number, model: string, scope?:string): Promise<User> {
     const id = crypto.randomUUID();
     const now = Date.now();
     await this.db.batch([
       this.sql('INSERT OR IGNORE INTO users (id, dialog_id, model, last_activity) VALUES (?, ?, ?, ?)', userId, id, model, now),
       this.sql('INSERT OR IGNORE INTO dialogs (id, user_id, created_at) SELECT dialog_id, id, ? FROM users WHERE id = ?', now, userId),
     ]);
-    return (await this.getUser(userId))!;
+    const user=(await this.getUser(userId))!;
+    if(!scope)return user;
+    const contextId=crypto.randomUUID();
+    await this.db.batch([
+      this.sql('INSERT INTO dialogs (id,user_id,created_at) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM conversation_contexts WHERE scope=?)',contextId,userId,now,scope),
+      this.sql('INSERT OR IGNORE INTO conversation_contexts (scope,user_id,dialog_id,last_activity) VALUES (?,?,?,?)',scope,userId,contextId,now),
+    ]);
+    const context=await this.sql('SELECT dialog_id,last_activity FROM conversation_contexts WHERE scope=? AND user_id=?',scope,userId).first<{dialog_id:string;last_activity:number}>();
+    if(!context)throw new Error('Invalid context owner');
+    return {...user,...context};
   }
 
   async getUser(userId: number): Promise<User | null> {
     return this.sql('SELECT * FROM users WHERE id = ?', userId).first<User>();
   }
 
-  async newDialog(userId: number): Promise<string> {
+  async newDialog(userId: number, scope?:string): Promise<string> {
     const id = crypto.randomUUID();
     const now = Date.now();
     const [insert] = await this.db.batch([
       this.sql('INSERT INTO dialogs (id, user_id, created_at) SELECT ?, id, ? FROM users WHERE id = ? RETURNING id', id, now, userId),
-      this.sql('UPDATE users SET dialog_id = ?, last_activity = ? WHERE id = ?', id, now, userId),
+      scope?this.sql('UPDATE conversation_contexts SET dialog_id=?,last_activity=? WHERE scope=? AND user_id=?',id,now,scope,userId):this.sql('UPDATE users SET dialog_id = ?, last_activity = ? WHERE id = ?', id, now, userId),
     ]);
     if (!insert.results.length) throw new Error('User does not exist');
     return id;
@@ -55,7 +64,7 @@ export class Database {
     await this.sql('UPDATE users SET model = ?, last_activity = ? WHERE id = ?', model, Date.now(), userId).run();
   }
 
-  async admit(updateId: number, userId: number, chatId: number, prompt: string, model: string, mode: string, dialogId: string, idleBefore?: number, reasoning = false): Promise<{ kind: 'accepted' | 'duplicate' | 'busy'; jobId?: string }> {
+  async admit(updateId: number, userId: number, chatId: number, prompt: string, model: string, mode: string, dialogId: string, idleBefore?: number, reasoning = false, target?:DeliveryTarget, scope?:string): Promise<{ kind: 'accepted' | 'duplicate' | 'busy'; jobId?: string }> {
     const id = crypto.randomUUID();
     const rotatedDialogId = crypto.randomUUID();
     const now = Date.now();
@@ -66,20 +75,21 @@ export class Database {
       // Rotate only for the transaction that owns this update and can admit a
       // job. Check the current database dialog, rather than a caller snapshot.
       this.sql(`INSERT INTO dialogs (id, user_id, created_at)
-        SELECT ?, u.id, ? FROM users u WHERE u.id = ? AND u.last_activity < ?
+        SELECT ?, ${scope?'u.user_id':'u.id'}, ? FROM ${scope?'conversation_contexts':'users'} u WHERE ${scope?'u.user_id = ? AND u.scope = ?':'u.id = ?'} AND u.last_activity < ?
           AND EXISTS (SELECT 1 FROM messages WHERE dialog_id = u.dialog_id)
           AND EXISTS (SELECT 1 FROM updates WHERE update_id = ? AND admission_id = ?)
-          AND NOT EXISTS (SELECT 1 FROM jobs WHERE user_id = u.id AND status IN ${ACTIVE})`, rotatedDialogId, now, userId, idleBefore ?? null, updateId, id),
-      this.sql(`UPDATE users SET dialog_id = ? WHERE id = ?
+           AND NOT EXISTS (SELECT 1 FROM jobs WHERE user_id = ? AND status IN ${ACTIVE})`, rotatedDialogId, now, userId, ...(scope?[scope]:[]), idleBefore ?? null, updateId, id,userId),
+      this.sql(`UPDATE ${scope?'conversation_contexts':'users'} SET dialog_id = ? WHERE ${scope?'user_id = ? AND scope = ?':'id = ?'}
         AND EXISTS (SELECT 1 FROM dialogs WHERE id = ? AND user_id = ?)
-        AND EXISTS (SELECT 1 FROM updates WHERE update_id = ? AND admission_id = ?)`, rotatedDialogId, userId, rotatedDialogId, userId, updateId, id),
-      this.sql(`INSERT INTO jobs (id, update_id, user_id, chat_id, prompt, model, mode, dialog_id, status, created_at, reasoning)
-        SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT id FROM dialogs WHERE id = ?), ?), 'pending', ?, ?
+        AND EXISTS (SELECT 1 FROM updates WHERE update_id = ? AND admission_id = ?)`, rotatedDialogId, userId,...(scope?[scope]:[]), rotatedDialogId, userId, updateId, id),
+      this.sql(`INSERT INTO jobs (id, update_id, user_id, chat_id, prompt, model, mode, dialog_id, status, created_at, reasoning,delivery_target,context_scope)
+        SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT id FROM dialogs WHERE id = ?), ?), 'pending', ?, ?,?,?
         WHERE EXISTS (SELECT 1 FROM updates WHERE update_id = ? AND admission_id = ?)
           AND NOT EXISTS (SELECT 1 FROM jobs WHERE user_id = ? AND status IN ${ACTIVE})
-        RETURNING id`, id, updateId, userId, chatId, prompt, model, mode, rotatedDialogId, dialogId, now, Number(reasoning), updateId, id, userId),
+        RETURNING id`, id, updateId, userId, chatId, prompt, model, mode, rotatedDialogId, dialogId, now, Number(reasoning),target?JSON.stringify(target):null,scope??null, updateId, id, userId),
       this.sql('INSERT INTO outbox (job_id, created_at) SELECT id, ? FROM jobs WHERE id = ?', now, id),
       this.sql('UPDATE users SET last_activity = ? WHERE id = ? AND EXISTS (SELECT 1 FROM updates WHERE admission_id = ?)', now, userId, id),
+      this.sql('UPDATE conversation_contexts SET last_activity=? WHERE scope=? AND user_id=? AND EXISTS (SELECT 1 FROM updates WHERE admission_id=?)',now,scope??null,userId,id),
     ]);
     if (!update.results.length) {
       const existingId = await this.sql('SELECT id FROM jobs WHERE update_id = ?', updateId).first<string>('id');
@@ -102,6 +112,12 @@ export class Database {
       status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END
       WHERE user_id = ? AND status IN ${ACTIVE} RETURNING id`, userId).all();
     return result.results.length > 0;
+  }
+  async cancelDraft(chatId:number,draftId:number,threadId?:number):Promise<boolean> {
+    const result=await this.sql(`UPDATE jobs SET cancel_requested=1,status=CASE WHEN status='pending' THEN 'cancelled' ELSE status END
+      WHERE user_id=? AND chat_id=? AND update_id=? AND status IN ${ACTIVE}
+      AND COALESCE(json_extract(delivery_target,'$.message_thread_id'),0)=? RETURNING id`,chatId,chatId,draftId-1,threadId??0).all();
+    return result.results.length>0;
   }
 
   async history(dialogId: string): Promise<ChatMessage[]> {
