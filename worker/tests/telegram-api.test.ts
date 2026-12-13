@@ -1,6 +1,35 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Telegram,TelegramError} from '../src/telegram.ts';
+import {handleUpdate} from '../src/handlers.ts';
+import type {Database} from '../src/database.ts';
+import type {Env} from '../src/types.ts';
+
+test('upload-only parameters use their named multipart file part',async()=>{
+ const tg=new Telegram({TELEGRAM_BOT_TOKEN:'test'},async(_url,init)=>{
+  const body=init!.body as FormData;
+  assert.ok((body.get('photo') as unknown) instanceof Blob);
+  assert.equal(await (body.get('photo') as unknown as Blob).text(),'image');
+  assert.equal(body.has('upload_0'),false);
+  return Response.json({ok:true,result:true});
+ });
+ await tg.call('setChatPhoto',{chat_id:-1,photo:new Blob(['image'])});
+});
+test('callback and command replies serialize their originating topic',async()=>{
+ const bodies:any[]=[];
+ const tg=new Telegram({TELEGRAM_BOT_TOKEN:'test'},async(url,init)=>{
+  if(String(url).endsWith('/sendMessage'))bodies.push(JSON.parse(init!.body as string));
+  return Response.json({ok:true,result:{message_id:2}});
+ });
+ const db={recordUpdate:async()=>true,ensureUser:async()=>({dialog_id:'d'})} as unknown as Database;
+ const env={DEFAULT_MODEL:'m',TELEGRAM_BOT_ID:'99',TELEGRAM_BOT_USERNAME:'bot'} as Env;
+ await handleUpdate(env,{update_id:10,callback_query:{id:'c',from:{id:1},data:'show_chat_modes|x',message:{message_id:5,from:{id:99,is_bot:true},chat:{id:-1,type:'supergroup'},message_thread_id:7}}},db,tg);
+ await handleUpdate(env,{update_id:11,message:{message_id:6,from:{id:1},chat:{id:-1,type:'supergroup'},message_thread_id:7,text:'/help@bot'}},db,tg);
+ assert.equal(bodies.length,2);
+ for(const body of bodies)assert.equal(body.message_thread_id,7);
+ assert.equal(bodies[0].reply_parameters.message_id,5);
+ assert.equal(bodies[1].reply_parameters.message_id,6);
+});
 
 test('typed media calls serialize nested attachments without losing JSON fields',async()=>{
   let sent:FormData|undefined;

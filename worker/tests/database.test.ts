@@ -94,6 +94,13 @@ test('first scoped interaction creates a separate fresh dialog for a new user',a
  const {db}=setup(t);const scoped=await db.ensureUser(55,'m','55:55:chat:0');
  assert.notEqual(scoped.dialog_id,(await db.getUser(55))!.dialog_id);
 });
+test('admission reads the current scope after reset instead of a stale caller dialog',async t=>{
+ const {db}=setup(t);const scope='55:55:chat:0';const stale=await db.ensureUser(55,'m',scope);
+ await db.newDialog(55,scope);
+ const current=await db.ensureUser(55,'m',scope);
+ const result=await db.admit(901,55,55,'hello','m','comet',stale.dialog_id,undefined,false,{},scope);
+ assert.equal((await db.getJob(result.jobId!))!.dialog_id,current.dialog_id);
+});
 test('delivery payload is frozen and format replacement clears only a rejected send',async t=>{
  const {db,admit}=setup(t);const id=await admit();const job=(await db.claim(id))!;const token=job.lease_token!;
  await db.saveResult(id,token,{text:'raw',inputTokens:1,outputTokens:1});

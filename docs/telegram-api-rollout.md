@@ -61,3 +61,27 @@ coverage must never be presented as completion of these workflows.
 
 Command replies still have the existing dedup-before-side-effect crash window.
 Per-user concurrency limits remain shared across the user's scoped conversations.
+
+Admission selects the current dialog within its transaction, including when a
+reset raced with prompt preparation. `/retry` repeats the selected prompt in the
+current dialog; it never restores the selected prompt's former conversation.
+Promotion helpers explicitly send false for omitted privileges, avoiding channel
+defaults that could grant rights the initiating actor did not request.
+
+## Execution decisions and remaining review items
+
+- Work ran in an isolated branch under the execution authorization; main and
+  production were untouched. Extra worktree consent was not requested.
+- Specialized APIs receive integration boundaries while product workflows remain
+  pending. This leaves further product development, avoiding invented business rules.
+- Results remain `unknown` until narrowed by consumers. The cost is consumer work
+  and incomplete result-type coverage; parameter contracts have stricter fixtures.
+- Shared transport/context changes were committed as one integrated change rather
+  than separate commits per stage. The cost is less granular history.
+- Admission uses the current transactional dialog. A retry prepared before a reset
+  can repeat that single selected prompt in the new dialog, without old history.
+- Live rendering/account rights and Linux build remain unverified. Operators must
+  complete staging before enabling features; local tests cannot establish these.
+- Deferred minor: `guest_message` currently receives object-envelope validation,
+  rather than full message validation. Its extension must remain disabled until
+  input validation is supplied. Other optional handlers also own payload validation.

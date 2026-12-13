@@ -22,6 +22,15 @@ export function fields(text:string): {name:string;type:string;required:boolean;d
 }
 export function typeExpression(type:string):string {
   if (type.startsWith('Array of ')) return `Array<${typeExpression(type.slice(9))}>`;
-  if (type.includes(' or ')) return type.split(' or ').map(typeExpression).join(' | ');
+  if (/ or | and |,\s*/.test(type)) return type.split(/,\s*(?:or |and )?| or | and /).map(typeExpression).join(' | ');
   return ({Integer:'number',Float:'number',String:'string',Boolean:'boolean',True:'true',InputFile:'Blob'} as Record<string,string>)[type] ?? (/^[A-Z][A-Za-z0-9]+$/.test(type)?type:'unknown');
+}
+export function variants(doc:string):string[] {
+  return discover(doc.split('\n').filter(line=>/^\s*[-*] \[/.test(line)).join('\n'),'types').map(v=>v.name);
+}
+export function fieldExpression(field:{type:string;description:string}):string {
+  const literal=/must be \*([a-z0-9_]+)\*/.exec(field.description);
+  if(field.type==='String'&&literal)return JSON.stringify(literal[1]);
+  const expression=typeExpression(field.type);
+  return field.type==='String'&&/attach:\/\//.test(field.description)?`${expression} | Blob`:expression;
 }

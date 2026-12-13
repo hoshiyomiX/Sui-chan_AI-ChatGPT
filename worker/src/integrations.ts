@@ -12,6 +12,9 @@ export async function adminOperation<M extends AdminMethod>(tg:Telegram,actorId:
  const permitted=(member:Record<string,unknown>)=>member?.status==='creator'||(member?.status==='administrator'&&member[ADMIN_RIGHTS[method]]===true);
  if(!permitted(actor)||!permitted(bot))throw new Error('Missing admin permission');
  if(method==='promoteChatMember') {
+  params={...params} as typeof params;
+  const privileges=['can_manage_chat','can_delete_messages','can_manage_video_chats','can_restrict_members','can_promote_members','can_change_info','can_invite_users','can_post_stories','can_edit_stories','can_delete_stories','can_post_messages','can_edit_messages','can_pin_messages','can_manage_topics','can_manage_direct_messages','can_manage_tags'];
+  for(const key of privileges)if((params as Record<string,unknown>)[key]===undefined)(params as Record<string,unknown>)[key]=false;
   for(const [key,value] of Object.entries(params))if(key.startsWith('can_')&&value===true&&actor.status!=='creator'&&actor[key]!==true)throw new Error('Missing delegated admin permission');
  }
  return tg.call(method,params);

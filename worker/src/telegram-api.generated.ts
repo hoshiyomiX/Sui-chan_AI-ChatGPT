@@ -337,7 +337,7 @@ export interface InaccessibleMessage {
   message_id: number;
   date: number;
 }
-export type MaybeInaccessibleMessage = Record<string, unknown>;
+export type MaybeInaccessibleMessage = Message | InaccessibleMessage;
 export interface MessageEntity {
   type: string;
   offset: number;
@@ -551,8 +551,8 @@ export interface PollMedia {
   venue?: Venue;
   video?: Video;
 }
-export type InputPollMedia = Record<string, unknown>;
-export type InputPollOptionMedia = Record<string, unknown>;
+export type InputPollMedia = InputMediaAnimation | InputMediaAudio | InputMediaDocument | InputMediaLivePhoto | InputMediaLocation | InputMediaPhoto | InputMediaVenue | InputMediaVideo;
+export type InputPollOptionMedia = InputMediaAnimation | InputMediaLink | InputMediaLivePhoto | InputMediaLocation | InputMediaPhoto | InputMediaSticker | InputMediaVenue | InputMediaVideo;
 export interface PollOption {
   persistent_id: string;
   text: string;
@@ -1611,9 +1611,9 @@ export interface PreparedKeyboardButton {
 }
 export type InputMedia = InputMediaAnimation | InputMediaAudio | InputMediaDocument | InputMediaLivePhoto | InputMediaPhoto | InputMediaVideo;
 export interface InputMediaAnimation {
-  type: string;
-  media: string;
-  thumbnail?: string;
+  type: "animation";
+  media: string | Blob;
+  thumbnail?: string | Blob;
   caption?: string;
   parse_mode?: string;
   caption_entities?: Array<MessageEntity>;
@@ -1624,9 +1624,9 @@ export interface InputMediaAnimation {
   has_spoiler?: boolean;
 }
 export interface InputMediaAudio {
-  type: string;
-  media: string;
-  thumbnail?: string;
+  type: "audio";
+  media: string | Blob;
+  thumbnail?: string | Blob;
   caption?: string;
   parse_mode?: string;
   caption_entities?: Array<MessageEntity>;
@@ -1635,22 +1635,22 @@ export interface InputMediaAudio {
   title?: string;
 }
 export interface InputMediaDocument {
-  type: string;
-  media: string;
-  thumbnail?: string;
+  type: "document";
+  media: string | Blob;
+  thumbnail?: string | Blob;
   caption?: string;
   parse_mode?: string;
   caption_entities?: Array<MessageEntity>;
   disable_content_type_detection?: boolean;
 }
 export interface InputMediaLink {
-  type: string;
+  type: "link";
   url: string;
 }
 export interface InputMediaLivePhoto {
-  type: string;
-  media: string;
-  photo: string;
+  type: "live_photo";
+  media: string | Blob;
+  photo: string | Blob;
   caption?: string;
   parse_mode?: string;
   caption_entities?: Array<MessageEntity>;
@@ -1658,14 +1658,14 @@ export interface InputMediaLivePhoto {
   has_spoiler?: boolean;
 }
 export interface InputMediaLocation {
-  type: string;
+  type: "location";
   latitude: number;
   longitude: number;
   horizontal_accuracy?: number;
 }
 export interface InputMediaPhoto {
-  type: string;
-  media: string;
+  type: "photo";
+  media: string | Blob;
   caption?: string;
   parse_mode?: string;
   caption_entities?: Array<MessageEntity>;
@@ -1673,12 +1673,12 @@ export interface InputMediaPhoto {
   has_spoiler?: boolean;
 }
 export interface InputMediaSticker {
-  type: string;
-  media: string;
+  type: "sticker";
+  media: string | Blob;
   emoji?: string;
 }
 export interface InputMediaVenue {
-  type: string;
+  type: "venue";
   latitude: number;
   longitude: number;
   title: string;
@@ -1689,10 +1689,10 @@ export interface InputMediaVenue {
   google_place_type?: string;
 }
 export interface InputMediaVideo {
-  type: string;
-  media: string;
-  thumbnail?: string;
-  cover?: string;
+  type: "video";
+  media: string | Blob;
+  thumbnail?: string | Blob;
+  cover?: string | Blob;
   start_timestamp?: number;
   caption?: string;
   parse_mode?: string;
@@ -1705,8 +1705,8 @@ export interface InputMediaVideo {
   has_spoiler?: boolean;
 }
 export interface InputMediaVoiceNote {
-  type: string;
-  media: string;
+  type: "voice_note";
+  media: string | Blob;
   caption?: string;
   parse_mode?: string;
   caption_entities?: Array<MessageEntity>;
@@ -1714,19 +1714,19 @@ export interface InputMediaVoiceNote {
 }
 export type InputPaidMedia = InputPaidMediaLivePhoto | InputPaidMediaPhoto | InputPaidMediaVideo;
 export interface InputPaidMediaLivePhoto {
-  type: string;
-  media: string;
-  photo: string;
+  type: "live_photo";
+  media: string | Blob;
+  photo: string | Blob;
 }
 export interface InputPaidMediaPhoto {
-  type: string;
-  media: string;
+  type: "photo";
+  media: string | Blob;
 }
 export interface InputPaidMediaVideo {
-  type: string;
-  media: string;
-  thumbnail?: string;
-  cover?: string;
+  type: "video";
+  media: string | Blob;
+  thumbnail?: string | Blob;
+  cover?: string | Blob;
   start_timestamp?: number;
   width?: number;
   height?: number;
@@ -1735,22 +1735,22 @@ export interface InputPaidMediaVideo {
 }
 export type InputProfilePhoto = InputProfilePhotoStatic | InputProfilePhotoAnimated;
 export interface InputProfilePhotoStatic {
-  type: string;
-  photo: string;
+  type: "static";
+  photo: string | Blob;
 }
 export interface InputProfilePhotoAnimated {
-  type: string;
-  animation: string;
+  type: "animated";
+  animation: string | Blob;
   main_frame_timestamp?: number;
 }
 export type InputStoryContent = InputStoryContentPhoto | InputStoryContentVideo;
 export interface InputStoryContentPhoto {
-  type: string;
-  photo: string;
+  type: "photo";
+  photo: string | Blob;
 }
 export interface InputStoryContentVideo {
-  type: string;
-  video: string;
+  type: "video";
+  video: string | Blob;
   duration?: number;
   cover_frame_timestamp?: number;
   is_animation?: boolean;
@@ -1786,7 +1786,7 @@ export interface MaskPosition {
   scale: number;
 }
 export interface InputSticker {
-  sticker: string;
+  sticker: string | Blob;
   format: string;
   emoji_list: Array<string>;
   mask_position?: MaskPosition;
@@ -2063,7 +2063,7 @@ export interface InlineQueryResultCachedAudio {
   reply_markup?: InlineKeyboardMarkup;
   input_message_content?: InputMessageContent;
 }
-export type InputMessageContent = Record<string, unknown>;
+export type InputMessageContent = InputTextMessageContent | InputRichMessageContent | InputLocationMessageContent | InputVenueMessageContent | InputContactMessageContent | InputInvoiceMessageContent | InputWidgetMessageContent | InputSharedWidgetMessageContent;
 export interface InputTextMessageContent {
   message_text: string;
   parse_mode?: string;
@@ -3123,7 +3123,7 @@ export interface TelegramMethods {
     chat_id: number | string;
     message_thread_id?: number;
     direct_messages_topic_id?: number;
-    media: Array<unknown>;
+    media: Array<InputMediaAudio | InputMediaDocument | InputMediaLivePhoto | InputMediaPhoto | InputMediaVideo>;
     disable_notification?: boolean;
     protect_content?: boolean;
     allow_paid_broadcast?: boolean;

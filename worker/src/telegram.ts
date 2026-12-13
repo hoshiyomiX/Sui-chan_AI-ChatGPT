@@ -145,10 +145,13 @@ export class Telegram {
 }
 
 function serialize(body:unknown):{body:string|FormData;headers?:Record<string,string>} {
+  const direct=Object.entries(body as Record<string,unknown>).filter((entry):entry is [string,Blob]=>entry[1] instanceof Blob);
+  const fields=Object.fromEntries(Object.entries(body as Record<string,unknown>).filter(([,value])=>!(value instanceof Blob)));
   const uploads:Blob[]=[];
-  const json=JSON.stringify(body,(_key,value)=>value instanceof Blob?`attach://upload_${uploads.push(value)-1}`:value);
-  if(!uploads.length) return {body:json,headers:{'Content-Type':'application/json'}};
+  const json=JSON.stringify(fields,(_key,value)=>value instanceof Blob?`attach://upload_${uploads.push(value)-1}`:value);
+  if(!uploads.length&&!direct.length) return {body:json,headers:{'Content-Type':'application/json'}};
   const form=new FormData();
+  for(const [key,blob] of direct)form.append(key,blob,typeof (blob as File).name==='string'?(blob as File).name:key);
   for(const [key,value] of Object.entries(JSON.parse(json))) {
     if(value!==undefined&&value!==null) form.append(key,typeof value==='object'?JSON.stringify(value):String(value));
   }

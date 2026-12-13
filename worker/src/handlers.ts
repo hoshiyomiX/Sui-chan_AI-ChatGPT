@@ -91,6 +91,9 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
     }
     if (!await db.recordUpdate(update.update_id)) { await tg.answerCallback(callback.id); return null; }
     await tg.answerCallback(callback.id);
+    const original=tg,target=targetFor(message);
+    tg=Object.create(original) as Telegram;
+    tg.send=(chat,text,markup)=>original.send(chat,text,markup,target);
     const parts = (callback.data || '').split('|');
     if (parts.length !== 2) return null;
     const [action, value] = parts;

@@ -2,6 +2,16 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Telegram} from '../src/telegram.ts';
 import {adminOperation,verifyWebAppData,apiFamily} from '../src/integrations.ts';
+test('promotion explicitly disables omitted privileges and prevents implicit channel grants',async()=>{
+ let submitted:any;
+ const tg=new Telegram({TELEGRAM_BOT_TOKEN:'test'},async(url,init)=>{
+  if(String(url).endsWith('getChatMember'))return Response.json({ok:true,result:{status:'administrator',can_promote_members:true}});
+  submitted=JSON.parse(init!.body as string);return Response.json({ok:true,result:true});
+ });
+ await adminOperation(tg,1,99,'promoteChatMember',{chat_id:-10,user_id:3,can_promote_members:true});
+ assert.equal(submitted.can_restrict_members,false);
+ await assert.rejects(adminOperation(tg,1,99,'promoteChatMember',{chat_id:-10,user_id:3,can_restrict_members:true}),/permission/i);
+});
 
 test('admin operations require both actor and bot rights before any mutation',async()=>{
  const calls:string[]=[];
