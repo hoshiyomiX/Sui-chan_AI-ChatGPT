@@ -28,6 +28,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: node --experimental-strip-types scripts/coverage-telegram.ts
+      - run: git diff --exit-code -- ../docs/telegram-api-coverage.md
       - run: npm run dry-run
   deploy:
     if: github.event_name == 'workflow_dispatch' && inputs.deploy && github.ref == 'refs/heads/main'
