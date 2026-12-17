@@ -7,7 +7,7 @@
   "workers_dev": true,
   "vars": {
     "OPENAI_BASE_URL": "https://llm.ngodeai.net/v1",
-    "DEFAULT_MODEL": "ngodeai/deepseek-v4.1-flash",
+    "DEFAULT_MODEL": "ngodeai/glm-5.3-flash",
     "TELEGRAM_BOT_USERNAME": "suichan_ai_bot",
     "TELEGRAM_BOT_ID": "6559421973",
     "ALLOWED_TELEGRAM_USERS": "[]",

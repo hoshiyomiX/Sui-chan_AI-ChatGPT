@@ -4,7 +4,7 @@ import {supportsReasoning} from '../src/reasoning.ts';
 import type {Env,ChatMessage} from '../src/types.ts';
 import {execFileSync} from 'node:child_process';
 if(!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is required');
-const env={OPENAI_API_KEY:process.env.OPENAI_API_KEY,OPENAI_BASE_URL:'https://llm.ngodeai.net/v1',DEFAULT_MODEL:'ngodeai/deepseek-v4.1-flash'} as Env;
+const env={OPENAI_API_KEY:process.env.OPENAI_API_KEY,OPENAI_BASE_URL:'https://llm.ngodeai.net/v1',DEFAULT_MODEL:'ngodeai/glm-5.3-flash'} as Env;
 const cases:ChatMessage[][]=[
   [{role:'user',content:'Hai, lagi apa?'}],
   [{role:'user',content:'akhirnya bug-nya ketemu!'}],
