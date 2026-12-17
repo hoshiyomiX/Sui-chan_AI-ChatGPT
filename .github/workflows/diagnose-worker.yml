@@ -44,35 +44,46 @@ jobs:
               data=[{k:q.get(k) for k in ['queue_id','queue_name','consumers','producers']} for q in data if q.get('queue_name') in ['sui-chan-jobs','sui-chan-dead-letter']]
             print(json.dumps({'path':path,'result':data}))
           PY
-      - name: Tail Worker runtime logs
+      - name: Query historical Worker logs
         run: |
           python3 - <<'PY'
-          import json,subprocess,signal
-          p=subprocess.Popen(['npx','wrangler','tail','sui-chan-bot','--format=json'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True)
-          try:out,err=p.communicate(timeout=150)
-          except subprocess.TimeoutExpired:
-            import os
-            os.killpg(p.pid,signal.SIGINT)
-            out,err=p.communicate(timeout=15)
-          decoder=json.JSONDecoder();offset=0;events=[]
-          while offset<len(out):
-            start=out.find('{',offset)
-            if start<0:break
-            try:event,end=decoder.raw_decode(out[start:]);offset=start+end
-            except ValueError:offset=start+1;continue
-            if not isinstance(event,dict):continue
-            logs=[]
-            for log in event.get('logs',[]):
-              for item in log.get('message',[]):
-                try:record=json.loads(item)
-                except (ValueError,TypeError):continue
-                if isinstance(record,dict):logs.append({k:record[k] for k in ['jobId','stage','status','error'] if k in record})
-            exceptions=[{'name':e.get('name'),'message':str(e.get('message',''))[:300]} for e in event.get('exceptions',[])]
-            clean={'outcome':event.get('outcome'),'eventTimestamp':event.get('eventTimestamp'),'logs':logs,'exceptions':exceptions}
-            events.append(clean);print(json.dumps(clean))
-          print(json.dumps({'tailExit':p.returncode,'events':len(events),'stderrPresent':bool(err)}))
+          import json,os,time,urllib.request,urllib.error
+          now=int(time.time()*1000)
+          body={'queryId':'bot-runtime-diagnostics','timeframe':{'from':now-6*3600000,'to':now},'view':'events','limit':500,'parameters':{'filters':[{'key':'$metadata.service','operation':'eq','type':'string','value':'sui-chan-bot'}]}}
+          url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/workers/observability/telemetry/query'
+          req=urllib.request.Request(url,data=json.dumps(body).encode(),headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN'],'Content-Type':'application/json'})
+          events=[]
+          try:
+            with urllib.request.urlopen(req,timeout=45) as r:data=json.load(r)
+            result=data.get('result',{});rows=result.get('events',{}).get('events',[])
+            print(json.dumps({'historicalEvents':len(rows),'success':data.get('success')}))
+            for row in rows:
+              worker=row.get('$workers',{});meta=row.get('$metadata',{});source=row.get('source',{})
+              if isinstance(source,str):
+                try:source=json.loads(source)
+                except ValueError:source={}
+              clean={'timestamp':row.get('timestamp'),'worker':{k:worker[k] for k in ['eventType','outcome','cpuTimeMs','wallTimeMs','requestId'] if k in worker},'meta':{k:meta[k] for k in ['level','error','origin','requestId'] if k in meta},'source':{k:source[k] for k in ['jobId','stage','status','error','message'] if isinstance(source,dict) and k in source}}
+              events.append(clean);print(json.dumps(clean))
+          except urllib.error.HTTPError as e:print(json.dumps({'historicalHttpError':e.code}))
           with open('/tmp/worker-diagnostics.json','w') as f:json.dump(events,f)
           PY
+      - name: Probe provider contract with synthetic prompt
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          node --experimental-strip-types --input-type=module <<'JS'
+          import {generate} from './src/ai.ts';
+          import {SYSTEM_PROMPT} from './src/persona.ts';
+          for(const model of ['ngodeai/deepseek-v4.1-flash','ngodeai/glm-5.3-flash']) {
+            const start=Date.now();
+            try {
+              const answer=await generate({OPENAI_BASE_URL:'https://llm.ngodeai.net/v1',DEFAULT_MODEL:model,OPENAI_API_KEY:process.env.OPENAI_API_KEY},[{role:'system',content:SYSTEM_PROMPT},{role:'user',content:'Berapa 17 kali 23? Jawab hanya angka hasilnya.'}]);
+              console.log(JSON.stringify({model,ok:true,ms:Date.now()-start,correct:answer.text.trim()==='391',inputTokens:answer.inputTokens,outputTokens:answer.outputTokens}));
+            } catch(error) {
+              console.log(JSON.stringify({model,ok:false,ms:Date.now()-start,error:error.name==='AIError'?error.message:'Unexpected failure'}));
+            }
+          }
+          JS
       - uses: actions/upload-artifact@v4
         with:
           name: worker-diagnostics
