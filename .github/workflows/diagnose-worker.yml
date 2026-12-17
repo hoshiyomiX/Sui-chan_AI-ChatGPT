@@ -1,0 +1,80 @@
+name: Diagnose Worker
+
+on:
+  push:
+    branches: [diagnose-worker-logs]
+    paths: ['.github/workflows/diagnose-worker.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    defaults:
+      run:
+        working-directory: worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+      - name: Query durable job summary
+        run: |
+          npx wrangler d1 execute DB --remote --json --command "SELECT status, COUNT(*) AS count, MAX(created_at) AS latest_created_at, MAX(next_attempt_at) AS latest_next_attempt_at FROM jobs GROUP BY status ORDER BY status"
+          npx wrangler d1 execute DB --remote --json --command "SELECT id, model, status, attempts, created_at, next_attempt_at, lease_until, sending, result IS NOT NULL AS has_result FROM jobs ORDER BY created_at DESC LIMIT 10"
+      - name: Inspect Worker and queue configuration
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request
+          base='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']
+          for path in ['/workers/scripts/sui-chan-bot/settings','/workers/scripts/sui-chan-bot/schedules','/queues']:
+            req=urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']})
+            with urllib.request.urlopen(req,timeout=20) as r:data=json.load(r)['result']
+            if path.endswith('settings'):
+              data={'bindings':[{'name':b['name'],'type':b['type'],**({'text':b.get('text')} if b['name'] in ['OPENAI_BASE_URL','DEFAULT_MODEL'] else {})} for b in data.get('bindings',[])], 'observability':data.get('observability')}
+            elif path=='/queues':
+              data=[{k:q.get(k) for k in ['queue_id','queue_name','consumers','producers']} for q in data if q.get('queue_name') in ['sui-chan-jobs','sui-chan-dead-letter']]
+            print(json.dumps({'path':path,'result':data}))
+          PY
+      - name: Tail Worker runtime logs
+        run: |
+          python3 - <<'PY'
+          import json,subprocess,signal
+          p=subprocess.Popen(['npx','wrangler','tail','sui-chan-bot','--format=json'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True)
+          try:out,err=p.communicate(timeout=150)
+          except subprocess.TimeoutExpired:
+            import os
+            os.killpg(p.pid,signal.SIGINT)
+            out,err=p.communicate(timeout=15)
+          decoder=json.JSONDecoder();offset=0;events=[]
+          while offset<len(out):
+            start=out.find('{',offset)
+            if start<0:break
+            try:event,end=decoder.raw_decode(out[start:]);offset=start+end
+            except ValueError:offset=start+1;continue
+            if not isinstance(event,dict):continue
+            logs=[]
+            for log in event.get('logs',[]):
+              for item in log.get('message',[]):
+                try:record=json.loads(item)
+                except (ValueError,TypeError):continue
+                if isinstance(record,dict):logs.append({k:record[k] for k in ['jobId','stage','status','error'] if k in record})
+            exceptions=[{'name':e.get('name'),'message':str(e.get('message',''))[:300]} for e in event.get('exceptions',[])]
+            clean={'outcome':event.get('outcome'),'eventTimestamp':event.get('eventTimestamp'),'logs':logs,'exceptions':exceptions}
+            events.append(clean);print(json.dumps(clean))
+          print(json.dumps({'tailExit':p.returncode,'events':len(events),'stderrPresent':bool(err)}))
+          with open('/tmp/worker-diagnostics.json','w') as f:json.dump(events,f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-diagnostics
+          path: /tmp/worker-diagnostics.json
+          retention-days: 1
