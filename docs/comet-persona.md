@@ -24,7 +24,7 @@ Automated tests verify actual provider message assembly, legacy artist users, ol
 
 ## Configuration audit and remaining decisions
 
-- Production Worker uses Wrangler vars and encrypted secrets; Python YAML is not read by it. Model remains `deepseek-v4.1-flash-1017`; credentials never belong in persona content.
+- The Worker uses Wrangler vars and encrypted secrets; Python YAML is not read by it. The configured model is NgodeAI `ngodeai/deepseek-v4.1-flash`; credentials never belong in persona content.
 - Worker no longer bundles fifteen contradictory persona prompts. Legacy mode IDs remain in D1 for compatibility; they cannot select generation instructions.
 - HTTPS endpoint validation, context limit 48,000 characters, output limit 1,000 tokens, 90-second provider deadline, 180-second job lease, 15-minute job age and three generation attempts remain as implemented. Non-streaming waits for provider completion; persona changes do not solve the observed 20–47 second latency.
 - Access list `[]` means public access. Changing audience restrictions requires an explicit deployment decision.
