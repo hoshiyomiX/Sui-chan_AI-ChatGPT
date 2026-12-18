@@ -21,3 +21,9 @@ test('README and docs are Worker-only and do not advertise removed features',()=
     assert.doesNotMatch(text,/python\/mongo|rollback to python|legacy python|jev-1\.13-free|\/reasoning <pesan>/i,doc);
   }
 });
+
+test('stale diagnostic workflow and old provider probe are removed',()=>{
+  assert.equal(existsSync(join(root,'.github/workflows/diagnose-worker.yml')),false);
+  const worker=readFileSync(join(root,'.github/workflows/worker.yml'),'utf8');
+  assert.doesNotMatch(worker,/llm\.ngodeai\.net|ngodeai\//i);
+});
