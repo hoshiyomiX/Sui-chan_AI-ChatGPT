@@ -1,6 +1,5 @@
 import {generate} from '../src/ai.ts';
 import {SYSTEM_PROMPT} from '../src/persona.ts';
-import {supportsReasoning} from '../src/reasoning.ts';
 import type {Env,ChatMessage} from '../src/types.ts';
 import {execFileSync} from 'node:child_process';
 if(!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is required');
@@ -29,9 +28,8 @@ if(process.argv.includes('--compare')){
 for(let i=0;i<cases.length;i++){
  await Promise.all(prompts.map(async({label,prompt})=>{
   try {
-    const reasoning=i===10&&supportsReasoning(env);
-    const start=Date.now();const answer=await generate(env,[{role:'system',content:prompt},...cases[i]],undefined,undefined,reasoning);
-    console.log(JSON.stringify({label,case:i+1,reasoning,ms:Date.now()-start,text:answer.text}));
+    const start=Date.now();const answer=await generate(env,[{role:'system',content:prompt},...cases[i]]);
+    console.log(JSON.stringify({label,case:i+1,ms:Date.now()-start,text:answer.text}));
   } catch {console.error(JSON.stringify({label,case:i+1,error:'provider'}));process.exitCode=1;}
  }));
 }

@@ -2,8 +2,6 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {COMMANDS,renderHelp,resolveCommand} from '../src/commands.ts';
 import {Telegram} from '../src/telegram.ts';
-import {supportsReasoning} from '../src/reasoning.ts';
-import type {Env} from '../src/types.ts';
 import {syncCommands} from '../src/command-sync.ts';
 test('menu inspect never mutates and rerun converges after partial failure',async()=>{
   const menus=new Map<string,typeof COMMANDS>();let writes=0,fail=true;
@@ -20,8 +18,9 @@ test('menu inspect never mutates and rerun converges after partial failure',asyn
   for(const value of menus.values()) assert.deepEqual(value,COMMANDS);
   await assert.rejects(syncCommands({getMyCommands:async()=>[],setMyCommands:async()=>{}},true),/verification/);
 });
-test('reasoning capability is restricted to the verified endpoint and model',()=>{
-  for(const [url,model] of [['https://other.example/v1','deepseek-v4.1-flash-1017'],['https://api.runcomputer.id/v1','other'],['http://api.runcomputer.id/v1','deepseek-v4.1-flash-1017']]) assert.equal(supportsReasoning({OPENAI_BASE_URL:url,DEFAULT_MODEL:model} as Env),false);
+test('reasoning command is pruned from the menu and help',()=>{
+  assert.equal((COMMANDS as readonly {command:string}[]).some(c=>c.command==='reasoning'),false);
+  assert.doesNotMatch(renderHelp(),/reasoning/i);
 });
 test('menu registry agrees with help and preserves aliases',()=>{
   for(const c of COMMANDS){assert.match(c.command,/^[a-z_]{1,32}$/);assert.ok(c.description.length<=256);assert.ok(renderHelp().includes('/'+c.command));}

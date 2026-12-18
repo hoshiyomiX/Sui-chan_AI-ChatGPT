@@ -64,7 +64,7 @@ export class Database {
     await this.sql('UPDATE users SET model = ?, last_activity = ? WHERE id = ?', model, Date.now(), userId).run();
   }
 
-  async admit(updateId: number, userId: number, chatId: number, prompt: string, model: string, mode: string, dialogId: string, idleBefore?: number, reasoning = false, target?:DeliveryTarget, scope?:string): Promise<{ kind: 'accepted' | 'duplicate' | 'busy'; jobId?: string }> {
+  async admit(updateId: number, userId: number, chatId: number, prompt: string, model: string, mode: string, dialogId: string, idleBefore?: number, target?:DeliveryTarget, scope?:string): Promise<{ kind: 'accepted' | 'duplicate' | 'busy'; jobId?: string }> {
     const id = crypto.randomUUID();
     const rotatedDialogId = crypto.randomUUID();
     const now = Date.now();
@@ -82,11 +82,11 @@ export class Database {
       this.sql(`UPDATE ${scope?'conversation_contexts':'users'} SET dialog_id = ? WHERE ${scope?'user_id = ? AND scope = ?':'id = ?'}
         AND EXISTS (SELECT 1 FROM dialogs WHERE id = ? AND user_id = ?)
         AND EXISTS (SELECT 1 FROM updates WHERE update_id = ? AND admission_id = ?)`, rotatedDialogId, userId,...(scope?[scope]:[]), rotatedDialogId, userId, updateId, id),
-      this.sql(`INSERT INTO jobs (id, update_id, user_id, chat_id, prompt, model, mode, dialog_id, status, created_at, reasoning,delivery_target,context_scope)
-        SELECT ?, ?, ?, ?, ?, ?, ?, (SELECT dialog_id FROM ${scope?'conversation_contexts WHERE user_id = ? AND scope = ?':'users WHERE id = ?'}), 'pending', ?, ?,?,?
+      this.sql(`INSERT INTO jobs (id, update_id, user_id, chat_id, prompt, model, mode, dialog_id, status, created_at, delivery_target,context_scope)
+        SELECT ?, ?, ?, ?, ?, ?, ?, (SELECT dialog_id FROM ${scope?'conversation_contexts WHERE user_id = ? AND scope = ?':'users WHERE id = ?'}), 'pending', ?, ?,?
         WHERE EXISTS (SELECT 1 FROM updates WHERE update_id = ? AND admission_id = ?)
           AND NOT EXISTS (SELECT 1 FROM jobs WHERE user_id = ? AND status IN ${ACTIVE})
-        RETURNING id`, id, updateId, userId, chatId, prompt, model, mode, userId,...(scope?[scope]:[]), now, Number(reasoning),target?JSON.stringify(target):null,scope??null, updateId, id, userId),
+        RETURNING id`, id, updateId, userId, chatId, prompt, model, mode, userId,...(scope?[scope]:[]), now, target?JSON.stringify(target):null,scope??null, updateId, id, userId),
       this.sql('INSERT INTO outbox (job_id, created_at) SELECT id, ? FROM jobs WHERE id = ?', now, id),
       this.sql('UPDATE users SET last_activity = ? WHERE id = ? AND EXISTS (SELECT 1 FROM updates WHERE admission_id = ?)', now, userId, id),
       this.sql('UPDATE conversation_contexts SET last_activity=? WHERE scope=? AND user_id=? AND EXISTS (SELECT 1 FROM updates WHERE admission_id=?)',now,scope??null,userId,id),
@@ -133,8 +133,8 @@ export class Database {
     return this.sql('SELECT prompt FROM jobs WHERE dialog_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', dialogId).first<string>('prompt');
   }
 
-  async lastRequest(dialogId:string):Promise<{prompt:string;reasoning:number}|null> {
-    return this.sql('SELECT prompt, reasoning FROM jobs WHERE dialog_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',dialogId).first();
+  async lastRequest(dialogId:string):Promise<{prompt:string}|null> {
+    return this.sql('SELECT prompt FROM jobs WHERE dialog_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',dialogId).first();
   }
 
   async pendingOutbox(): Promise<string[]> {

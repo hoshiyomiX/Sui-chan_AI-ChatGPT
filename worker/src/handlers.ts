@@ -1,6 +1,5 @@
 import { PERSONA_ID, PERSONA_NAME, WELCOME } from './persona.ts';
 import {renderHelp,resolveCommand} from './commands.ts';
-import {supportsReasoning} from './reasoning.ts';
 import {contextKey,targetFor,dispatchUpdate,type EventHandlers} from './routing.ts';
 import type { Env, TelegramMessage, TelegramUpdate, TelegramUser } from './types.ts';
 import type { Database } from './database.ts';
@@ -61,7 +60,7 @@ async function showModes(tg: Telegram, chatId: number): Promise<void> {
 }
 
 async function showSettings(env: Env, tg: Telegram, chatId: number): Promise<void> {
-  await tg.send(chatId, `Persona: ${PERSONA_NAME}\nModel: ${env.DEFAULT_MODEL}\nReasoning: ${supportsReasoning(env)?'opsional lewat /reasoning <pesan>; pesan biasa tanpa reasoning':'belum tersedia untuk model ini'}`);
+  await tg.send(chatId, `Persona: ${PERSONA_NAME}\nModel: ${env.DEFAULT_MODEL}`);
 }
 
 /** Only normal messages are processed. Edited messages never create or mutate jobs.
@@ -120,7 +119,7 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
   const userId = message.from.id, chatId = message.chat.id;
   const name = command ? resolveCommand(command[1].toLowerCase()) : undefined;
 
-  if (name && name !== 'retry' && name !== 'reasoning') {
+  if (name && name !== 'retry') {
     if (!await db.recordUpdate(update.update_id)) return null;
     await db.ensureUser(userId, env.DEFAULT_MODEL,scope);
     switch (name) {
@@ -159,21 +158,15 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
   }
   const user = await db.ensureUser(userId, env.DEFAULT_MODEL,scope);
   const previous = name==='retry' ? await db.lastRequest(user.dialog_id) : null;
-  const reasoning = name==='reasoning' || previous?.reasoning===1;
-  const argumentsText=name==='reasoning'?message.text!.slice(command![0].length):message.text!;
-  const prompt = name === 'retry' ? previous?.prompt : (message.chat.type === 'private' ? argumentsText.trim() : stripMention(env, argumentsText));
+  const prompt = name === 'retry' ? previous?.prompt : (message.chat.type === 'private' ? message.text!.trim() : stripMention(env, message.text!));
   if (!prompt) {
-    if (await db.recordUpdate(update.update_id)) await tg.send(chatId, name === 'retry' ? 'Belum ada pesan untuk dicoba lagi.' : name==='reasoning' ? 'Pakai /reasoning <pesan>, misalnya /reasoning Analisis kode ini...' : 'Pesanmu masih kosong. Coba kirim lagi, ya.');
-    return null;
-  }
-  if(reasoning&&!supportsReasoning(env)) {
-    if(await db.recordUpdate(update.update_id)) await tg.send(chatId,'Reasoning belum tersedia untuk model ini. Kamu tetap bisa mengirim pesan biasa.');
+    if (await db.recordUpdate(update.update_id)) await tg.send(chatId, name === 'retry' ? 'Belum ada pesan untuk dicoba lagi.' : 'Pesanmu masih kosong. Coba kirim lagi, ya.');
     return null;
   }
   const configuredTimeout = Number(env.DIALOG_TIMEOUT_SECONDS ?? '1800');
   const timeout = Number.isFinite(configuredTimeout) && configuredTimeout >= 0 ? configuredTimeout : 1800;
   // Copy the current context into admission; later settings never alter this job.
-  const result = await db.admit(update.update_id, userId, chatId, prompt, env.DEFAULT_MODEL, PERSONA_ID, user.dialog_id, name === 'retry' ? undefined : Date.now()-timeout*1000, reasoning,target,scope);
+  const result = await db.admit(update.update_id, userId, chatId, prompt, env.DEFAULT_MODEL, PERSONA_ID, user.dialog_id, name === 'retry' ? undefined : Date.now()-timeout*1000, target,scope);
   if (result.kind === 'busy') await tg.send(chatId, 'Tunggu sebentar, ya. Aku masih mengerjakan pesanmu yang tadi. Kalau mau berhenti, pakai /cancel.');
   return result.kind === 'accepted' || result.kind === 'duplicate' ? result.jobId ?? null : null;
 }
