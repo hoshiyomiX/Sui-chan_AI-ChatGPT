@@ -12,17 +12,26 @@ are unchanged.
 2. Run `node --experimental-strip-types scripts/coverage-telegram.ts` and review
    the coverage diff. Refresh the snapshot only intentionally using
    `scripts/snapshot-telegram.ts`, then regenerate coverage.
-3. Back up D1 and apply migration `0004_contexts.sql` before deploying this code.
-   It adds context records and nullable job destination fields; previous dialogs
-   remain intact. New scoped conversations start empty to prevent sharing old
-   private/group history. Old jobs retain their original destination behavior.
+3. Back up D1 and apply migrations `0004_contexts.sql` and
+   `0005_command_replies.sql` before deploying this code. `0004` adds context
+   records and nullable job destination fields; previous dialogs remain intact.
+   New scoped conversations start empty to prevent sharing old private/group
+   history. Old jobs retain their original destination behavior. `0005` adds
+   per-update reply state for durable command and busy replies.
 4. Leave specialized handlers disabled and paid/admin features unexposed until
    their product policy, account rights and end-to-end tests are defined.
-5. Keep `TELEGRAM_DRAFT_PREVIEW` unset initially. Enable on the staging bot only
-   after adding `stopped_message_generation` to webhook `allowed_updates`. Preserve
-   existing allowed update kinds and do not drop pending updates. Typing hints
-   are best-effort; the opt-in draft is a temporary thinking placeholder, not
-   streaming model tokens. It expires after 30 seconds; final delivery is durable.
+5. Keep `TELEGRAM_DRAFT_PREVIEW` unset initially. The Worker never calls
+   `setWebhook` or changes `allowed_updates`; webhook updates are manual. First
+   call `getWebhookInfo` and record the existing URL and allowed update kinds; it
+   does not return `secret_token`. Reuse the existing `TELEGRAM_WEBHOOK_SECRET`
+   from the deployed Worker secret store, or rotate it deliberately if it is no
+   longer available. To enable the preview on the staging bot only, call
+   `setWebhook` with the existing `url` and that `secret_token`, preserve every
+   existing allowed kind, add `stopped_message_generation` to `allowed_updates`,
+   and do not set `drop_pending_updates`. Inspect `getWebhookInfo` again
+   afterward. Typing hints are best-effort; the opt-in draft is a temporary
+   thinking placeholder, not streaming model tokens. It expires after 30 seconds;
+   final delivery is durable.
 6. `TELEGRAM_API_BASE_URL`, when used, must be an operator-controlled HTTPS origin;
    it receives the bot credential. The default remains api.telegram.org.
 
@@ -59,8 +68,15 @@ and fulfillment, Stars/gifts, Passport processing, games and managed-bot lifecyc
 still need product-specific implementations and live acceptance. Transport/type
 coverage must never be presented as completion of these workflows.
 
-Command replies still have the existing dedup-before-side-effect crash window.
-Per-user concurrency limits remain shared across the user's scoped conversations.
+Command replies are recorded in D1 as `pending` or `sent`. A duplicate delivery
+retries a pending reply and suppresses a sent one, so a failed or interrupted
+send converges to at-least-once delivery. A crash after Telegram accepted a reply
+but before the `sent` mark is persisted can duplicate that reply on retry.
+Overlapping duplicate deliveries while a reply is still `pending` can both rebuild
+and attempt delivery; commands with side effects such as `/new` are not
+exactly-once. Prompt jobs still use lease fencing and mark interrupted sends `uncertain` without
+automatic replay. Per-user concurrency limits remain shared across the user's
+scoped conversations.
 
 Admission selects the current dialog within its transaction, including when a
 reset raced with prompt preparation. `/retry` repeats the selected prompt in the

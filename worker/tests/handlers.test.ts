@@ -11,19 +11,26 @@ function fixture() {
   const user = { id: 1, dialog_id: 'dialog-1', model: env.DEFAULT_MODEL, mode: 'assistant', last_activity: Date.now() };
   const seen = new Set<number>();
   const admitted = new Map<number, string>();
+  const replies = new Map<number, { state: 'pending' | 'sent'; text: string | null }>();
   const jobs: { prompt: string; model: string; mode: string; dialogId: string }[] = [];
   let dialogs = 0, busy = false, cancels = 0;
   const db = {
     async ensureUser() { return { ...user }; }, async getUser() { return { ...user }; },
     async newDialog() { user.dialog_id = `new-${++dialogs}`; return user.dialog_id; },
-    async setMode(_id: number, mode: string) { user.mode = mode; },
-    async setModel(_id: number, model: string) { user.model = model; },
     async hasUpdate(id: number) { return seen.has(id); },
     async recordUpdate(id: number) { if (seen.has(id)) return false; seen.add(id); return true; },
+    async claimReply(id: number) {
+      const existing = replies.get(id);
+      if (existing) return existing.state === 'pending' ? { text: existing.text } : null;
+      if (seen.has(id)) return null;
+      seen.add(id); replies.set(id, { state: 'pending', text: null }); return { text: null };
+    },
+    async setReplyText(id: number, text: string) { const reply = replies.get(id); if (reply?.state === 'pending') reply.text = text; },
+    async finishReply(id: number) { const reply = replies.get(id); if (reply?.state === 'pending') reply.state = 'sent'; },
     async admit(id: number, _user: number, _chat: number, prompt: string, model: string, mode: string, dialogId: string, idleBefore?:number) {
       if (seen.has(id)) return { kind: 'duplicate', jobId: admitted.get(id) };
       seen.add(id);
-      if (busy) return { kind: 'busy' };
+      if (busy) { replies.set(id, { state: 'pending', text: null }); return { kind: 'busy' }; }
       if (idleBefore !== undefined && user.last_activity < idleBefore) {
         user.dialog_id=`new-${++dialogs}`;dialogId=user.dialog_id;
       }
@@ -32,14 +39,13 @@ function fixture() {
     },
     async cancel() { cancels++; const wasBusy = busy; busy = false; return wasBusy; },
     async history() { return [{ role: 'user', content: 'earlier' }]; },
-    async lastPrompt() { return 'earlier'; },
-    async lastRequest() { const prompt=await this.lastPrompt();return prompt?{prompt}:null; },
+    async lastRequest() { return { prompt: 'earlier' }; },
     async usage() { return { inputTokens: 12, outputTokens: 3, requests: 2, unknownUsage: 1 }; },
   };
   const sent: { chatId: number; text: string; markup?: unknown }[] = [], answers: string[] = [];
   const tg = { async send(chatId: number, text: string, markup?: unknown) { sent.push({ chatId, text, markup }); return sent.length; }, async answerCallback(id: string) { answers.push(id); } };
   const run = (update: TelegramUpdate, config = env) => handleUpdate(config, update, db as unknown as Database, tg as unknown as Telegram);
-  return { run, user, jobs, sent, answers, db, get dialogs() { return dialogs; }, get cancels() { return cancels; } };
+  return { run, user, jobs, sent, answers, db, tg, get dialogs() { return dialogs; }, get cancels() { return cancels; } };
 }
 
 test('allowlist accepts usernames, positive users and negative chats; malformed JSON fails closed', () => {
@@ -162,7 +168,7 @@ test('configured idle timeout uses seconds and empty retry does not admit a job'
   const f = fixture(); f.user.last_activity = Date.now() - 20_000;
   await f.run({ update_id: 1, message: message('fresh') }, { ...env, DIALOG_TIMEOUT_SECONDS: '10' });
   assert.equal(f.dialogs, 1);
-  const empty = fixture(); empty.db.lastPrompt = async () => null as unknown as string;
+  const empty = fixture(); empty.db.lastRequest = async () => null as never;
   await empty.run({ update_id: 2, message: message('/retry') });
   await empty.run({ update_id: 2, message: message('/retry') });
   assert.equal(empty.jobs.length, 0); assert.equal(empty.sent.length, 1); assert.match(empty.sent[0].text, /Belum ada pesan/);
@@ -178,7 +184,7 @@ test('duplicate retry republishes original job even after current dialog loses i
   const f = fixture(), update = { update_id: 1, message: message('/retry') };
   assert.equal(await f.run(update), 'job-1');
   f.user.dialog_id = 'new-dialog'; f.user.mode = 'artist';
-  f.db.lastPrompt = async () => null as unknown as string;
+  f.db.lastRequest = async () => null as never;
   assert.equal(await f.run(update), 'job-1');
   assert.equal(f.jobs.length, 1); assert.equal(f.dialogs, 0);
 });
@@ -213,4 +219,84 @@ test('retry admits the last prompt and ignores legacy reasoning flags',async()=>
   const g=fixture();
   await g.run({update_id:104,message:message('hello')});
   assert.equal('reasoning' in g.jobs[0],false);
+});
+test('command replies retry pending delivery and deduplicate sent replies', async () => {
+  const f = fixture();
+  const send = f.tg.send;
+  f.tg.send = async () => { throw new Error('send failed'); };
+  await assert.rejects(f.run({ update_id: 70, message: message('/help') }), /send failed/);
+  f.tg.send = send;
+  await f.run({ update_id: 70, message: message('/help') });
+  await f.run({ update_id: 70, message: message('/help') });
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0].text, /\/help/);
+});
+test('command replies resend when sent acknowledgement is lost', async () => {
+  const f = fixture();
+  let fail = true;
+  const finish = f.db.finishReply;
+  f.db.finishReply = async (id: number) => { if (fail) { fail = false; throw new Error('ack lost'); } await finish(id); };
+  await assert.rejects(f.run({ update_id: 71, message: message('/settings') }), /ack lost/);
+  await f.run({ update_id: 71, message: message('/settings') });
+  await f.run({ update_id: 71, message: message('/settings') });
+  assert.equal(f.sent.length, 2);
+  assert.match(f.sent[0].text, /Model: verified-model/);
+});
+test('busy notices retry a failed send and are not repeated after success', async () => {
+  const f = fixture();
+  assert.equal(await f.run({ update_id: 72, message: message('first') }), 'job-1');
+  const send = f.tg.send;
+  f.tg.send = async () => { throw new Error('busy send failed'); };
+  await assert.rejects(f.run({ update_id: 73, message: message('again') }), /busy send failed/);
+  f.tg.send = send;
+  assert.equal(await f.run({ update_id: 73, message: message('again') }), null);
+  await f.run({ update_id: 73, message: message('again') });
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0].text, /Tunggu sebentar/);
+});
+test('unsupported media replies retry and deduplicate', async () => {
+  const f = fixture();
+  const send = f.tg.send;
+  f.tg.send = async () => { throw new Error('media send failed'); };
+  const update: TelegramUpdate = { update_id: 74, message: { ...message(), text: undefined, voice: { file_id: 'voice', duration: 2 } } };
+  await assert.rejects(f.run(update), /media send failed/);
+  f.tg.send = send;
+  await f.run(update);
+  await f.run(update);
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0].text, /belum tersedia/i);
+});
+test('non-command replies recover their own text after a write failure before send', async () => {
+  const failTextOnce = (f: ReturnType<typeof fixture>) => {
+    const setReplyText = f.db.setReplyText;
+    let failed = false;
+    f.db.setReplyText = async (id: number, text: string) => {
+      if (!failed) { failed = true; throw new Error('reply write failed'); }
+      await setReplyText(id, text);
+    };
+  };
+  const media = fixture(); failTextOnce(media);
+  const mediaUpdate: TelegramUpdate = { update_id: 120, message: { ...message(), text: undefined, voice: { file_id: 'voice', duration: 2 } } };
+  await assert.rejects(media.run(mediaUpdate), /reply write failed/);
+  await media.run(mediaUpdate);
+  await media.run(mediaUpdate);
+  assert.equal(media.sent.length, 1);
+  assert.match(media.sent[0].text, /belum tersedia/i);
+
+  const retry = fixture(); failTextOnce(retry);
+  retry.db.lastRequest = async () => null as never;
+  const retryUpdate: TelegramUpdate = { update_id: 121, message: message('/retry') };
+  await assert.rejects(retry.run(retryUpdate), /reply write failed/);
+  await retry.run(retryUpdate);
+  await retry.run(retryUpdate);
+  assert.equal(retry.sent.length, 1);
+  assert.match(retry.sent[0].text, /Belum ada pesan/);
+
+  const empty = fixture(); failTextOnce(empty);
+  const emptyUpdate: TelegramUpdate = { update_id: 122, message: message('   ') };
+  await assert.rejects(empty.run(emptyUpdate), /reply write failed/);
+  await empty.run(emptyUpdate);
+  await empty.run(emptyUpdate);
+  assert.equal(empty.sent.length, 1);
+  assert.match(empty.sent[0].text, /Pesanmu masih kosong/);
 });
