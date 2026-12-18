@@ -4,7 +4,6 @@ export const COMMANDS = [
   {command:'retry',description:'Coba lagi permintaan terakhir'},
   {command:'cancel',description:'Batalkan permintaan aktif'},
   {command:'persona',description:'Tentang Comet-chan'},
-  {command:'reasoning',description:'Gunakan /reasoning <pesan> untuk penalaran mendalam'},
   {command:'settings',description:'Lihat pengaturan aktif'},
   {command:'usage',description:'Lihat pemakaian token'},
   {command:'help',description:'Bantuan'},
@@ -14,5 +13,5 @@ export function resolveCommand(name:string):string {
   return name==='mode'?'persona':name==='balance'?'usage':name;
 }
 export function renderHelp():string {
-  return COMMANDS.map(c=>`/${c.command}${c.command==='reasoning'?' <pesan>':''} – ${c.description}`).join('\n')+'\n\nSuara dan gambar belum tersedia. Pesan yang diedit diabaikan; kirim pesan baru, ya.';
+  return COMMANDS.map(c=>`/${c.command} – ${c.description}`).join('\n')+'\n\nSuara dan gambar belum tersedia. Pesan yang diedit diabaikan; kirim pesan baru, ya.';
 }

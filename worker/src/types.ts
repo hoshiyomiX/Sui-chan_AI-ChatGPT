@@ -53,7 +53,6 @@ export interface Job {
   cancel_requested: number;
   sent_chunks: number;
   sending: number;
-  reasoning?: number;
   delivery_plan?: string | null;
   delivery_target?:string|null;
   context_scope?:string|null;

@@ -73,8 +73,8 @@ test('scoped dialogs isolate legacy history and atomically freeze admission dest
  const a=await db.ensureUser(1,'m','1:-10:thread:7');const b=await db.ensureUser(1,'m','1:1:chat:0');
  assert.notEqual(a.dialog_id,b.dialog_id);assert.notEqual(a.dialog_id,legacy.dialog_id);
  const target={message_thread_id:7,reply_parameters:{message_id:9,allow_sending_without_reply:true}};
- const result=await db.admit(700,1,-10,'hello','m','comet',a.dialog_id,undefined,false,target,'1:-10:thread:7');
- await db.admit(700,1,88,'changed','m','comet',b.dialog_id,undefined,false,{},'1:1:chat:0');
+ const result=await db.admit(700,1,-10,'hello','m','comet',a.dialog_id,undefined,target,'1:-10:thread:7');
+ await db.admit(700,1,88,'changed','m','comet',b.dialog_id,undefined,{},'1:1:chat:0');
  const job=(await db.getJob(result.jobId!))!;
  assert.deepEqual(JSON.parse(job.delivery_target!),target);assert.equal(job.chat_id,-10);assert.equal(job.dialog_id,a.dialog_id);
  await db.newDialog(1,'1:-10:thread:7');
@@ -83,7 +83,7 @@ test('scoped dialogs isolate legacy history and atomically freeze admission dest
 });
 test('stopped drafts cancel only the exact private chat, thread and draft admission',async t=>{
  const {db}=setup(t);const user=await db.ensureUser(1,'m');
- const a=await db.admit(800,1,1,'x','m','comet',user.dialog_id,undefined,false,{message_thread_id:7});
+ const a=await db.admit(800,1,1,'x','m','comet',user.dialog_id,undefined,{message_thread_id:7});
  assert.equal(await db.cancelDraft(1,801,8),false);
  assert.equal(await db.cancelDraft(2,801,7),false);
  assert.equal(await db.cancelDraft(1,800,7),false);
@@ -98,7 +98,7 @@ test('admission reads the current scope after reset instead of a stale caller di
  const {db}=setup(t);const scope='55:55:chat:0';const stale=await db.ensureUser(55,'m',scope);
  await db.newDialog(55,scope);
  const current=await db.ensureUser(55,'m',scope);
- const result=await db.admit(901,55,55,'hello','m','comet',stale.dialog_id,undefined,false,{},scope);
+ const result=await db.admit(901,55,55,'hello','m','comet',stale.dialog_id,undefined,{},scope);
  assert.equal((await db.getJob(result.jobId!))!.dialog_id,current.dialog_id);
 });
 test('delivery payload is frozen and format replacement clears only a rejected send',async t=>{
@@ -113,15 +113,13 @@ test('delivery payload is frozen and format replacement clears only a rejected s
  assert.equal((await db.getJob(id))!.sending,0);
  assert.equal((await db.getJob(id))!.result,'raw');
 });
-test('reasoning is atomically admitted and duplicates cannot change it',async t=>{
+test('new admissions ignore the legacy reasoning column and lastRequest returns only prompt',async t=>{
   const {db}=setup(t);const user=await db.ensureUser(1,'model');
-  const admitted=await db.admit(900,1,1,'problem','model','comet_v1',user.dialog_id,undefined,true);
-  await db.admit(900,1,1,'changed','model','comet_v1',user.dialog_id,undefined,false);
-  assert.equal((await db.getJob(admitted.jobId!))?.reasoning,1);
-  assert.deepEqual(await db.lastRequest(user.dialog_id),{prompt:'problem',reasoning:1});
-  const job=await db.claim(admitted.jobId!);assert.equal(job?.reasoning,1);
-  await db.fail(job!.id,job!.lease_token!,'pending',0);
-  assert.equal((await db.claim(job!.id))?.reasoning,1);
+  const admitted=await db.admit(900,1,1,'problem','model','comet_v1',user.dialog_id);
+  await db.admit(900,1,1,'changed','model','comet_v1',user.dialog_id);
+  assert.equal((await db.getJob(admitted.jobId!) as unknown as {reasoning:number})?.reasoning,0);
+  assert.deepEqual(await db.lastRequest(user.dialog_id),{prompt:'problem'});
+  const job=await db.claim(admitted.jobId!);assert.equal((job as unknown as {reasoning:number})?.reasoning,0);
 });
 test('reasoning migration preserves existing jobs and defaults them to disabled',()=>{
   const sql=new DatabaseSync(':memory:');

@@ -99,10 +99,12 @@ test('persisted AI result resumes without regenerating',async()=>{
   await consumeJob({} as Env,'j',f.db,f.tg,f.generate);
   assert.deepEqual(f.counts(),{generations:0,sends:1});assert.deepEqual(f.states,['completed']);
 });
-test('consumer passes frozen reasoning flag to generation',async()=>{
-  const f=fixture({reasoning:1});
-  await consumeJob({} as Env,'j',f.db,f.tg,async(_env,_messages,_signal,_model,reasoning)=>{
-    assert.equal(reasoning,true);return {text:'final',inputTokens:1,outputTokens:1};
+test('consumer ignores legacy reasoning flags and calls generation with four arguments',async()=>{
+  const f=fixture({...({reasoning:1} as Record<string,unknown>)} as Partial<Job>);
+  await consumeJob({} as Env,'j',f.db,f.tg,async(_env,_messages,_signal,model,...extra: unknown[])=>{
+    assert.equal(model,'deepseek-v4.1-flash');
+    assert.equal(extra.length,0);
+    return {text:'final',inputTokens:1,outputTokens:1};
   });
   assert.deepEqual(f.states,['completed']);
 });

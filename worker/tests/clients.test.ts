@@ -30,17 +30,13 @@ test('generate posts the non-streaming contract and validates usage', async () =
     return json({ choices: [{ message: { content: 'answer' } }], usage: { prompt_tokens: 8, completion_tokens: 3 } });
   }, async () => assert.deepEqual(await generate(env, [{ role: 'user', content: 'hello' }], undefined, 'chosen'), { text: 'answer', inputTokens: 8, outputTokens: 3 }));
 });
-test('verified model enables reasoning per request and returns only final content',async()=>{
+test('generate never sends a thinking parameter even for legacy reasoning models',async()=>{
   await withFetch(async(_url,init)=>{
-    assert.deepEqual(JSON.parse(String(init?.body)).thinking,{type:'enabled'});
+    const body=JSON.parse(String(init?.body));
+    assert.equal('thinking' in body,false);
+    assert.equal(body.max_tokens,1000);
     return json({choices:[{message:{content:'391',reasoning_content:'private'}}]});
-  },async()=>assert.equal((await generate({...env,OPENAI_BASE_URL:'https://api.runcomputer.id/v1',DEFAULT_MODEL:'deepseek-v4.1-flash-1017'},[{role:'user',content:'17*23'}],undefined,undefined,true)).text,'391'));
-});
-test('verified model disables thinking for ordinary messages',async()=>{
-  await withFetch(async(_url,init)=>{
-    assert.deepEqual(JSON.parse(String(init?.body)).thinking,{type:'disabled'});
-    return json({choices:[{message:{content:'hello'}}]});
-  },async()=>{await generate({...env,OPENAI_BASE_URL:'https://api.runcomputer.id/v1',DEFAULT_MODEL:'deepseek-v4.1-flash-1017'},[{role:'user',content:'hello'}]);});
+  },async()=>assert.equal((await generate({...env,OPENAI_BASE_URL:'https://api.runcomputer.id/v1',DEFAULT_MODEL:'deepseek-v4.1-flash-1017'},[{role:'user',content:'17*23'}],undefined,undefined)).text,'391'));
 });
 test('generate defaults model and missing usage, bounds complete turns without mutating input', async () => {
   const messages: ChatMessage[] = [{ role: 'system', content: 'rules' }, { role: 'user', content: 'a'.repeat(24000) }, { role: 'assistant', content: 'b'.repeat(24000) }, { role: 'user', content: 'latest' }];

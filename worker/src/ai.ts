@@ -1,5 +1,4 @@
 import type { AIResult, ChatMessage, Env } from './types.ts';
-import {supportsReasoning} from './reasoning.ts';
 
 export class AIError extends Error {
   readonly retryable: boolean;
@@ -62,9 +61,7 @@ function tokenCount(value: unknown): number | null {
   return value;
 }
 
-export async function generate(env: Env, messages: ChatMessage[], signal?: AbortSignal, model?: string, reasoning=false): Promise<AIResult> {
-  const supported=supportsReasoning(env,model??env.DEFAULT_MODEL);
-  if(reasoning&&!supported) throw new AIError('Reasoning unavailable for this model');
+export async function generate(env: Env, messages: ChatMessage[], signal?: AbortSignal, model?: string): Promise<AIResult> {
   const url = endpoint(env.OPENAI_BASE_URL);
   const context = boundedMessages(messages);
   if (signal?.aborted) throw new AIError('AI request cancelled');
@@ -85,7 +82,7 @@ export async function generate(env: Env, messages: ChatMessage[], signal?: Abort
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
-        body: JSON.stringify({ model: model ?? env.DEFAULT_MODEL, messages: context, stream: false, max_tokens: reasoning?3000:1000, ...(supported?{thinking:{type:reasoning?'enabled':'disabled'}}:{}) }),
+        body: JSON.stringify({ model: model ?? env.DEFAULT_MODEL, messages: context, stream: false, max_tokens: 1000 }),
         signal: controller.signal,
         redirect: 'error',
       });
