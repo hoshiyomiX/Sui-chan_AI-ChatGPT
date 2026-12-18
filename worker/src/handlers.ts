@@ -57,6 +57,16 @@ const help = `${PERSONA_NAME} ☆\n${renderHelp()}`;
 const BUSY_TEXT = 'Tunggu sebentar, ya. Aku masih mengerjakan pesanmu yang tadi. Kalau mau berhenti, pakai /cancel.';
 const modesText = () => `Aku ${PERSONA_NAME}, AI buatan penggemar. Kamu bisa ngobrol santai atau bahas hal serius denganku. Kalau penjelasanku terlalu panjang atau ada panggilan yang kurang nyaman, bilang aja, ya. Personaku tetap Comet-chan~`;
 const settingsText = (env: Env) => `Persona: ${PERSONA_NAME}\nModel: ${env.DEFAULT_MODEL}`;
+const unsupportedMediaText = (message: TelegramMessage) => message.voice ? 'Gomen, transkripsi suara belum tersedia. Kirim teks dulu, ya.' : 'Gambar dan media lain belum tersedia. Kirim teks dulu, ya.';
+const emptyPromptText = (name?: string) => name === 'retry' ? 'Belum ada pesan untuk dicoba lagi.' : 'Pesanmu masih kosong. Coba kirim lagi, ya.';
+
+async function replyForExistingUpdate(env: Env, db: Database, dialogId: string, message: TelegramMessage, name?: string): Promise<string> {
+  if (!message.text && !name) return unsupportedMediaText(message);
+  const text = message.text || '';
+  const previous = name === 'retry' ? await db.lastRequest(dialogId) : null;
+  const prompt = name === 'retry' ? previous?.prompt : (message.chat.type === 'private' ? text.trim() : stripMention(env, text));
+  return prompt ? BUSY_TEXT : emptyPromptText(name);
+}
 
 async function replyOnce(db: Database, tg: Telegram, updateId: number, chatId: number, build: () => Promise<string> | string): Promise<void> {
   const claim = await db.claimReply(updateId);
@@ -79,8 +89,9 @@ async function showSettings(env: Env, tg: Telegram, chatId: number): Promise<voi
 }
 
 /** Only normal messages are processed. Edited messages never create or mutate jobs.
- * Command IDs are recorded before side effects. A crash during an outbound send can
- * therefore leave a missing reply; Telegram does not offer an idempotent send key.
+ * Direct replies are claimed in updates before sending and tracked pending -> sent;
+ * retries resend a pending reply and suppress a sent one. A crash after Telegram
+ * accepts a reply but before it is marked sent can duplicate the reply on retry.
  * Prompt admission owns its atomic update deduplication and per-user busy check.
  */
 export async function handleUpdate(env: Env, update: TelegramUpdate, db: Database, tg: Telegram, extensions:EventHandlers={}): Promise<string | null> {
@@ -171,18 +182,18 @@ export async function handleUpdate(env: Env, update: TelegramUpdate, db: Databas
     const user = await db.ensureUser(userId, env.DEFAULT_MODEL,scope);
     const result = await db.admit(update.update_id, userId, chatId, message.text || '', env.DEFAULT_MODEL, PERSONA_ID, user.dialog_id);
     if (result.jobId) return result.jobId;
-    await replyOnce(db, tg, update.update_id, chatId, () => BUSY_TEXT);
+    await replyOnce(db, tg, update.update_id, chatId, () => replyForExistingUpdate(env, db, user.dialog_id, message, name));
     return null;
   }
   if (!message.text && !name) {
-    await replyOnce(db, tg, update.update_id, chatId, () => message.voice ? 'Gomen, transkripsi suara belum tersedia. Kirim teks dulu, ya.' : 'Gambar dan media lain belum tersedia. Kirim teks dulu, ya.');
+    await replyOnce(db, tg, update.update_id, chatId, () => unsupportedMediaText(message));
     return null;
   }
   const user = await db.ensureUser(userId, env.DEFAULT_MODEL,scope);
   const previous = name==='retry' ? await db.lastRequest(user.dialog_id) : null;
   const prompt = name === 'retry' ? previous?.prompt : (message.chat.type === 'private' ? message.text!.trim() : stripMention(env, message.text!));
   if (!prompt) {
-    await replyOnce(db, tg, update.update_id, chatId, () => name === 'retry' ? 'Belum ada pesan untuk dicoba lagi.' : 'Pesanmu masih kosong. Coba kirim lagi, ya.');
+    await replyOnce(db, tg, update.update_id, chatId, () => emptyPromptText(name));
     return null;
   }
   const configuredTimeout = Number(env.DIALOG_TIMEOUT_SECONDS ?? '1800');

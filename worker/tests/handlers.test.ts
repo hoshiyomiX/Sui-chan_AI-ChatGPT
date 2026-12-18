@@ -266,3 +266,37 @@ test('unsupported media replies retry and deduplicate', async () => {
   assert.equal(f.sent.length, 1);
   assert.match(f.sent[0].text, /belum tersedia/i);
 });
+test('non-command replies recover their own text after a write failure before send', async () => {
+  const failTextOnce = (f: ReturnType<typeof fixture>) => {
+    const setReplyText = f.db.setReplyText;
+    let failed = false;
+    f.db.setReplyText = async (id: number, text: string) => {
+      if (!failed) { failed = true; throw new Error('reply write failed'); }
+      await setReplyText(id, text);
+    };
+  };
+  const media = fixture(); failTextOnce(media);
+  const mediaUpdate: TelegramUpdate = { update_id: 120, message: { ...message(), text: undefined, voice: { file_id: 'voice', duration: 2 } } };
+  await assert.rejects(media.run(mediaUpdate), /reply write failed/);
+  await media.run(mediaUpdate);
+  await media.run(mediaUpdate);
+  assert.equal(media.sent.length, 1);
+  assert.match(media.sent[0].text, /belum tersedia/i);
+
+  const retry = fixture(); failTextOnce(retry);
+  retry.db.lastRequest = async () => null as never;
+  const retryUpdate: TelegramUpdate = { update_id: 121, message: message('/retry') };
+  await assert.rejects(retry.run(retryUpdate), /reply write failed/);
+  await retry.run(retryUpdate);
+  await retry.run(retryUpdate);
+  assert.equal(retry.sent.length, 1);
+  assert.match(retry.sent[0].text, /Belum ada pesan/);
+
+  const empty = fixture(); failTextOnce(empty);
+  const emptyUpdate: TelegramUpdate = { update_id: 122, message: message('   ') };
+  await assert.rejects(empty.run(emptyUpdate), /reply write failed/);
+  await empty.run(emptyUpdate);
+  await empty.run(emptyUpdate);
+  assert.equal(empty.sent.length, 1);
+  assert.match(empty.sent[0].text, /Pesanmu masih kosong/);
+});

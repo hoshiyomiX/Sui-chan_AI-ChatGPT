@@ -122,9 +122,10 @@ test('new admissions ignore the legacy reasoning column and lastRequest returns 
   assert.deepEqual(await db.lastRequest(user.dialog_id),{prompt:'problem'});
   const job=await db.claim(admitted.jobId!);assert.equal((job as unknown as {reasoning:number})?.reasoning,0);
 });
-test('reply claims complete once and legacy rows never replay', async t => {
+test('pending reply claims are at-least-once and sent replies never replay', async t => {
   const { db, sqlite } = setup(t);
   assert.deepEqual(await db.claimReply(10), { text: null });
+  // Overlapping deliveries can both claim a pending reply before text is saved.
   assert.deepEqual(await db.claimReply(10), { text: null });
   await db.setReplyText(10, 'hello');
   assert.deepEqual(await db.claimReply(10), { text: 'hello' });

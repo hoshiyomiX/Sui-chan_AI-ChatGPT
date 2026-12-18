@@ -22,13 +22,16 @@ are unchanged.
    their product policy, account rights and end-to-end tests are defined.
 5. Keep `TELEGRAM_DRAFT_PREVIEW` unset initially. The Worker never calls
    `setWebhook` or changes `allowed_updates`; webhook updates are manual. First
-   call `getWebhookInfo` and record the existing URL, secret and allowed update
-   kinds. To enable the preview on the staging bot only, call `setWebhook` with
-   the existing `url` and `secret_token`, preserve every existing allowed kind,
-   add `stopped_message_generation` to `allowed_updates`, and do not set
-   `drop_pending_updates`. Inspect `getWebhookInfo` again afterward. Typing hints
-   are best-effort; the opt-in draft is a temporary thinking placeholder, not
-   streaming model tokens. It expires after 30 seconds; final delivery is durable.
+   call `getWebhookInfo` and record the existing URL and allowed update kinds; it
+   does not return `secret_token`. Reuse the existing `TELEGRAM_WEBHOOK_SECRET`
+   from the deployed Worker secret store, or rotate it deliberately if it is no
+   longer available. To enable the preview on the staging bot only, call
+   `setWebhook` with the existing `url` and that `secret_token`, preserve every
+   existing allowed kind, add `stopped_message_generation` to `allowed_updates`,
+   and do not set `drop_pending_updates`. Inspect `getWebhookInfo` again
+   afterward. Typing hints are best-effort; the opt-in draft is a temporary
+   thinking placeholder, not streaming model tokens. It expires after 30 seconds;
+   final delivery is durable.
 6. `TELEGRAM_API_BASE_URL`, when used, must be an operator-controlled HTTPS origin;
    it receives the bot credential. The default remains api.telegram.org.
 
@@ -69,7 +72,9 @@ Command replies are recorded in D1 as `pending` or `sent`. A duplicate delivery
 retries a pending reply and suppresses a sent one, so a failed or interrupted
 send converges to at-least-once delivery. A crash after Telegram accepted a reply
 but before the `sent` mark is persisted can duplicate that reply on retry.
-Prompt jobs still use lease fencing and mark interrupted sends `uncertain` without
+Overlapping duplicate deliveries while a reply is still `pending` can both rebuild
+and attempt delivery; commands with side effects such as `/new` are not
+exactly-once. Prompt jobs still use lease fencing and mark interrupted sends `uncertain` without
 automatic replay. Per-user concurrency limits remain shared across the user's
 scoped conversations.
 
