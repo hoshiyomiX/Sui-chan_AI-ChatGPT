@@ -6,8 +6,8 @@
   "compatibility_flags": ["fetch_redirect_error"],
   "workers_dev": true,
   "vars": {
-    "OPENAI_BASE_URL": "https://llm.ngodeai.net/v1",
-    "DEFAULT_MODEL": "ngodeai/glm-5.3-flash",
+    "OPENAI_BASE_URL": "https://100milionseek.top/v1",
+    "DEFAULT_MODEL": "deepseek-v4.1-flash-free",
     "TELEGRAM_BOT_USERNAME": "suichan_ai_bot",
     "TELEGRAM_BOT_ID": "6559421973",
     "ALLOWED_TELEGRAM_USERS": "[]",
