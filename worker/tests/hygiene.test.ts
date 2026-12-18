@@ -27,3 +27,18 @@ test('stale diagnostic workflow and old provider probe are removed',()=>{
   const worker=readFileSync(join(root,'.github/workflows/worker.yml'),'utf8');
   assert.doesNotMatch(worker,/llm\.ngodeai\.net|ngodeai\//i);
 });
+
+test('deployment docs cover the manual webhook runbook for draft preview',()=>{
+  const deployment=readFileSync(join(root,'docs/cloudflare-deployment.md'),'utf8');
+  const rollout=readFileSync(join(root,'docs/telegram-api-rollout.md'),'utf8');
+  for(const text of [deployment,rollout]){
+    assert.match(text,/setWebhook/);
+    assert.match(text,/getWebhookInfo/);
+    assert.match(text,/stopped_message_generation/);
+    assert.match(text,/allowed_updates/);
+    assert.match(text,/drop_pending_updates/);
+  }
+  assert.match(deployment,/deliberately does not change the Telegram webhook/i);
+  assert.match(rollout,/The Worker never calls\s+`setWebhook`/i);
+  assert.doesNotMatch(rollout,/Command replies still have the existing dedup-before-side-effect crash window/);
+});
