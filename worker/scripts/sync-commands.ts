@@ -8,6 +8,8 @@ try {
   await syncCommands(tg,apply,entry=>console.log(JSON.stringify(entry)));
 } catch(error) {
   // Do not print fetch exceptions: they can include URLs containing bot tokens.
-  console.error(JSON.stringify({stage:'command-sync',error:error instanceof TelegramError?'telegram':'verification',retryAfter:error instanceof TelegramError?error.retryAfter:undefined}));
+  const telegram=error instanceof TelegramError;
+  const description=telegram&&error.description?error.description.replaceAll(token,'[redacted]'):undefined;
+  console.error(JSON.stringify({stage:'command-sync',error:telegram?'telegram':'verification',code:telegram?error.code:undefined,description,retryAfter:telegram?error.retryAfter:undefined}));
   process.exitCode=1;
 }

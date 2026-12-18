@@ -11,7 +11,9 @@ export class TelegramError extends Error {
   readonly retryAfter: number | undefined;
   readonly formatRejected: boolean;
   readonly migrateToChatId: number | undefined;
-  constructor(message: string, retryable = false, uncertain = false, retryAfter?: number, formatRejected = false, migrateToChatId?: number) {
+  readonly code: number | undefined;
+  readonly description: string | undefined;
+  constructor(message: string, retryable = false, uncertain = false, retryAfter?: number, formatRejected = false, migrateToChatId?: number, code?: number, description?: string) {
     super(message);
     this.name = 'TelegramError';
     this.retryable = retryable;
@@ -19,6 +21,8 @@ export class TelegramError extends Error {
     this.retryAfter = retryAfter;
     this.formatRejected = formatRejected;
     this.migrateToChatId = migrateToChatId;
+    this.code = code;
+    this.description = description;
   }
 }
 
@@ -131,7 +135,8 @@ export class Telegram {
             || method==='sendRichMessage' && code===404 && /method.*not found/i.test(description);
           throw new TelegramError('Telegram request rejected', rateLimited || serverError || !knownFailure, sending && !knownFailure,
             rateLimited && typeof retryAfter === 'number' && Number.isSafeInteger(retryAfter) && retryAfter >= 0 ? retryAfter : undefined, formatRejected,
-            typeof data?.parameters?.migrate_to_chat_id==='number' && Number.isSafeInteger(data.parameters.migrate_to_chat_id) ? data.parameters.migrate_to_chat_id : undefined);
+            typeof data?.parameters?.migrate_to_chat_id==='number' && Number.isSafeInteger(data.parameters.migrate_to_chat_id) ? data.parameters.migrate_to_chat_id : undefined,
+            typeof code==='number' ? code : undefined, description.slice(0,300));
         }
         return data.result;
       })()]);
