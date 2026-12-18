@@ -147,6 +147,13 @@ test('busy admission marks only the busy update as a pending reply', async t => 
   assert.equal(await db.claimReply(2), null);
   assert.ok(id);
 });
+test('unused legacy database helpers are removed', async t => {
+  const { db } = setup(t);
+  assert.equal('setMode' in db, false);
+  assert.equal('setModel' in db, false);
+  assert.equal('lastPrompt' in db, false);
+  assert.equal(typeof db.lastRequest, 'function');
+});
 test('reasoning migration preserves existing jobs and defaults them to disabled',()=>{
   const sql=new DatabaseSync(':memory:');
   try {
@@ -296,7 +303,7 @@ test('saved results and usage persist once and resume without regenerating', asy
     { role: 'user', content: 'prompt-1' }, { role: 'assistant', content: 'answer' },
   ]);
   assert.deepEqual(await db.usage(10), { inputTokens: 11, outputTokens: 7, requests: 1, unknownUsage: 0 });
-  assert.equal(await db.lastPrompt(job.dialog_id), 'prompt-1');
+  assert.deepEqual(await db.lastRequest(job.dialog_id), { prompt: 'prompt-1' });
   assert.equal(await db.startSend(id, token), true);
   assert.equal(await db.finishChunk(id, token, 1), true);
   expire(id);
@@ -367,28 +374,26 @@ test('expired generations retry at most three times and stale pending work fails
   assert.deepEqual(await db.pendingOutbox(), []);
 });
 
-test('settings and new dialogs preserve admitted job snapshots and old history', async t => {
+test('new dialogs preserve admitted job snapshots and old history', async t => {
   const { db, admit } = setup(t);
   assert.equal(await db.getUser(10), null);
   assert.deepEqual(await db.usage(10), { inputTokens: 0, outputTokens: 0, requests: 0, unknownUsage: 0 });
   const id = await admit();
   const old = (await db.getUser(10))!;
-  await db.setMode(10, 'coder');
-  await db.setModel(10, 'model-b');
   const dialog = await db.newDialog(10);
   assert.notEqual(dialog, old.dialog_id);
   const current = await db.ensureUser(10, 'ignored-default');
-  assert.equal(current.model, 'model-b');
-  assert.equal(current.mode, 'coder');
+  assert.equal(current.model, old.model);
+  assert.equal(current.mode, old.mode);
   assert.equal(current.dialog_id, dialog);
   const job = (await db.claim(id))!;
-  assert.equal(job.model, 'model-a');
+  assert.equal(job.model, old.model);
   assert.equal(job.mode, old.mode);
   assert.equal(job.dialog_id, old.dialog_id);
   await db.saveResult(id, job.lease_token!, { text: 'old answer', inputTokens: 1, outputTokens: 2 });
   assert.equal((await db.history(old.dialog_id)).length, 2);
   assert.deepEqual(await db.history(dialog), []);
-  assert.equal(await db.lastPrompt(dialog), null);
+  assert.equal(await db.lastRequest(dialog), null);
 });
 
 test('history returns the latest twenty messages in conversational order', async t => {
@@ -479,7 +484,7 @@ test('provider failures persist for durable delivery without fabricating history
   assert.equal(await db.saveFailure(job.id, job.lease_token!, 'overwrite'), false);
   assert.equal(await db.saveResult(job.id, job.lease_token!, { text: 'overwrite', inputTokens: 9, outputTokens: 9 }), false);
   assert.deepEqual(await db.history(job.dialog_id), []);
-  assert.equal(await db.lastPrompt(job.dialog_id), 'prompt-1');
+  assert.deepEqual(await db.lastRequest(job.dialog_id), { prompt: 'prompt-1' });
   assert.deepEqual(await db.usage(10), { inputTokens: 0, outputTokens: 0, requests: 0, unknownUsage: 0 });
   expire(job.id);
   await db.recover();

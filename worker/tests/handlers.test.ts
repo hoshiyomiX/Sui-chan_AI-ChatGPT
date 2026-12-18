@@ -39,8 +39,7 @@ function fixture() {
     },
     async cancel() { cancels++; const wasBusy = busy; busy = false; return wasBusy; },
     async history() { return [{ role: 'user', content: 'earlier' }]; },
-    async lastPrompt() { return 'earlier'; },
-    async lastRequest() { const prompt=await this.lastPrompt();return prompt?{prompt}:null; },
+    async lastRequest() { return { prompt: 'earlier' }; },
     async usage() { return { inputTokens: 12, outputTokens: 3, requests: 2, unknownUsage: 1 }; },
   };
   const sent: { chatId: number; text: string; markup?: unknown }[] = [], answers: string[] = [];
@@ -169,7 +168,7 @@ test('configured idle timeout uses seconds and empty retry does not admit a job'
   const f = fixture(); f.user.last_activity = Date.now() - 20_000;
   await f.run({ update_id: 1, message: message('fresh') }, { ...env, DIALOG_TIMEOUT_SECONDS: '10' });
   assert.equal(f.dialogs, 1);
-  const empty = fixture(); empty.db.lastPrompt = async () => null as unknown as string;
+  const empty = fixture(); empty.db.lastRequest = async () => null as never;
   await empty.run({ update_id: 2, message: message('/retry') });
   await empty.run({ update_id: 2, message: message('/retry') });
   assert.equal(empty.jobs.length, 0); assert.equal(empty.sent.length, 1); assert.match(empty.sent[0].text, /Belum ada pesan/);
@@ -185,7 +184,7 @@ test('duplicate retry republishes original job even after current dialog loses i
   const f = fixture(), update = { update_id: 1, message: message('/retry') };
   assert.equal(await f.run(update), 'job-1');
   f.user.dialog_id = 'new-dialog'; f.user.mode = 'artist';
-  f.db.lastPrompt = async () => null as unknown as string;
+  f.db.lastRequest = async () => null as never;
   assert.equal(await f.run(update), 'job-1');
   assert.equal(f.jobs.length, 1); assert.equal(f.dialogs, 0);
 });

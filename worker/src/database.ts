@@ -56,14 +56,6 @@ export class Database {
     return id;
   }
 
-  async setMode(userId: number, mode: string): Promise<void> {
-    await this.sql('UPDATE users SET mode = ?, last_activity = ? WHERE id = ?', mode, Date.now(), userId).run();
-  }
-
-  async setModel(userId: number, model: string): Promise<void> {
-    await this.sql('UPDATE users SET model = ?, last_activity = ? WHERE id = ?', model, Date.now(), userId).run();
-  }
-
   async admit(updateId: number, userId: number, chatId: number, prompt: string, model: string, mode: string, dialogId: string, idleBefore?: number, target?:DeliveryTarget, scope?:string): Promise<{ kind: 'accepted' | 'duplicate' | 'busy'; jobId?: string }> {
     const id = crypto.randomUUID();
     const rotatedDialogId = crypto.randomUUID();
@@ -152,13 +144,9 @@ export class Database {
     return result.results;
   }
 
-  async lastPrompt(dialogId: string): Promise<string | null> {
+  async lastRequest(dialogId:string):Promise<{prompt:string}|null> {
     // A provider failure still leaves a prompt that /retry can regenerate, even
     // though it correctly contributes no completed turns to chat history.
-    return this.sql('SELECT prompt FROM jobs WHERE dialog_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', dialogId).first<string>('prompt');
-  }
-
-  async lastRequest(dialogId:string):Promise<{prompt:string}|null> {
     return this.sql('SELECT prompt FROM jobs WHERE dialog_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',dialogId).first();
   }
 
