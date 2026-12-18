@@ -21,7 +21,14 @@ test('callback and command replies serialize their originating topic',async()=>{
   if(String(url).endsWith('/sendMessage'))bodies.push(JSON.parse(init!.body as string));
   return Response.json({ok:true,result:{message_id:2}});
  });
- const db={recordUpdate:async()=>true,ensureUser:async()=>({dialog_id:'d'})} as unknown as Database;
+ const claims=new Map<number,string|null>();
+ const db={
+  recordUpdate:async()=>true,
+  claimReply:async(id:number)=>{if(claims.has(id))return null;claims.set(id,null);return {text:null};},
+  setReplyText:async(id:number,text:string)=>{claims.set(id,text);},
+  finishReply:async(id:number)=>{claims.set(id,'sent');},
+  ensureUser:async()=>({dialog_id:'d'}),
+ } as unknown as Database;
  const env={DEFAULT_MODEL:'m',TELEGRAM_BOT_ID:'99',TELEGRAM_BOT_USERNAME:'bot'} as Env;
  await handleUpdate(env,{update_id:10,callback_query:{id:'c',from:{id:1},data:'show_chat_modes|x',message:{message_id:5,from:{id:99,is_bot:true},chat:{id:-1,type:'supergroup'},message_thread_id:7}}},db,tg);
  await handleUpdate(env,{update_id:11,message:{message_id:6,from:{id:1},chat:{id:-1,type:'supergroup'},message_thread_id:7,text:'/help@bot'}},db,tg);

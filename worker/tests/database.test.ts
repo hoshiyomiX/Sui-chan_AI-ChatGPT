@@ -44,6 +44,7 @@ function setup(t: { after(fn: () => void): void }) {
   sqlite.exec(readFileSync(new URL('../migrations/0002_reasoning.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0003_delivery.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0004_contexts.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0005_command_replies.sql', import.meta.url), 'utf8'));
   const adapter = {
     prepare: (sql: string) => new SQLiteStatement(sqlite, sql),
     async batch(statements: SQLiteStatement[]) {
@@ -120,6 +121,31 @@ test('new admissions ignore the legacy reasoning column and lastRequest returns 
   assert.equal((await db.getJob(admitted.jobId!) as unknown as {reasoning:number})?.reasoning,0);
   assert.deepEqual(await db.lastRequest(user.dialog_id),{prompt:'problem'});
   const job=await db.claim(admitted.jobId!);assert.equal((job as unknown as {reasoning:number})?.reasoning,0);
+});
+test('reply claims complete once and legacy rows never replay', async t => {
+  const { db, sqlite } = setup(t);
+  assert.deepEqual(await db.claimReply(10), { text: null });
+  assert.deepEqual(await db.claimReply(10), { text: null });
+  await db.setReplyText(10, 'hello');
+  assert.deepEqual(await db.claimReply(10), { text: 'hello' });
+  await db.finishReply(10);
+  assert.equal(await db.claimReply(10), null);
+  assert.equal(await db.claimReply(10), null);
+  sqlite.prepare('INSERT INTO updates(update_id, created_at) VALUES (11, 1)').run();
+  assert.equal(await db.claimReply(11), null);
+});
+test('busy admission marks only the busy update as a pending reply', async t => {
+  const { db, admit } = setup(t);
+  const id = await admit();
+  assert.equal(await db.claimReply(1), null);
+  const user = (await db.getUser(10))!;
+  assert.deepEqual(await db.admit(2, 10, 20, 'busy', 'm', 'x', user.dialog_id), { kind: 'busy' });
+  assert.deepEqual(await db.claimReply(2), { text: null });
+  await db.setReplyText(2, 'busy');
+  assert.deepEqual(await db.claimReply(2), { text: 'busy' });
+  await db.finishReply(2);
+  assert.equal(await db.claimReply(2), null);
+  assert.ok(id);
 });
 test('reasoning migration preserves existing jobs and defaults them to disabled',()=>{
   const sql=new DatabaseSync(':memory:');

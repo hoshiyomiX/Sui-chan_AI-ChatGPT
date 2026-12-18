@@ -90,6 +90,11 @@ export class Database {
       this.sql('INSERT INTO outbox (job_id, created_at) SELECT id, ? FROM jobs WHERE id = ?', now, id),
       this.sql('UPDATE users SET last_activity = ? WHERE id = ? AND EXISTS (SELECT 1 FROM updates WHERE admission_id = ?)', now, userId, id),
       this.sql('UPDATE conversation_contexts SET last_activity=? WHERE scope=? AND user_id=? AND EXISTS (SELECT 1 FROM updates WHERE admission_id=?)',now,scope??null,userId,id),
+      // A newly inserted update that created no job was rejected as busy; mark
+      // it as a pending direct reply so Telegram retry can resend it.
+      this.sql(`UPDATE updates SET reply_state = 'pending'
+        WHERE update_id = ? AND admission_id = ? AND reply_state IS NULL
+          AND NOT EXISTS (SELECT 1 FROM jobs WHERE update_id = ?)`, updateId, id, updateId),
     ]);
     if (!update.results.length) {
       const existingId = await this.sql('SELECT id FROM jobs WHERE update_id = ?', updateId).first<string>('id');
@@ -105,6 +110,26 @@ export class Database {
   async recordUpdate(updateId: number): Promise<boolean> {
     const result = await this.sql('INSERT OR IGNORE INTO updates (update_id, created_at) VALUES (?, ?) RETURNING update_id', updateId, Date.now()).all();
     return result.results.length > 0;
+  }
+
+  async claimReply(updateId: number): Promise<{ text: string | null } | null> {
+    const inserted = await this.sql(
+      "INSERT OR IGNORE INTO updates (update_id, created_at, reply_state) VALUES (?, ?, 'pending') RETURNING update_id",
+      updateId, Date.now(),
+    ).all();
+    if (inserted.results.length) return { text: null };
+    return this.sql(
+      "SELECT reply_text AS text FROM updates WHERE update_id = ? AND reply_state = 'pending'",
+      updateId,
+    ).first<{ text: string | null }>();
+  }
+
+  async setReplyText(updateId: number, text: string): Promise<void> {
+    await this.sql("UPDATE updates SET reply_text = ? WHERE update_id = ? AND reply_state = 'pending'", text, updateId).run();
+  }
+
+  async finishReply(updateId: number): Promise<void> {
+    await this.sql("UPDATE updates SET reply_state = 'sent' WHERE update_id = ? AND reply_state = 'pending'", updateId).run();
   }
 
   async cancel(userId: number): Promise<boolean> {
